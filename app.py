@@ -9,7 +9,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
 DATA = os.environ.get("DATA_DIR", "/data")
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DEFAULT_REPO = os.environ.get("GITHUB_REPO") or "matt-waldeck/beacon"  # where the Feedback page sends people
 CFG, SET, DB, DEV, SRV, UNIF = (os.path.join(DATA, n) for n in ("config.json", "settings.json", "stats.db", "devices.json", "servers.json", "unifi.json"))
 # Read-only /proc reads work on every UniFi device; mca-dump adds model/firmware/client count where present.

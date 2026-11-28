@@ -1,4 +1,4 @@
-# Beacon — project context (v1.0.0)
+# Beacon — project context (v1.1.0)
 
 Beacon is a dead-simple, Grafana-style monitoring dashboard for homelabs: drag-and-drop grid, every tile configurable in place, built on data already collected. Reference points the author found too heavy or too light: CheckMK, Beszel, Uptime Kuma, Netdata.
 
