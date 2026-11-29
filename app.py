@@ -3,8 +3,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
+import jwt
 import paramiko
-from flask import Flask, g, jsonify, request, send_file, send_from_directory, session
+from flask import Flask, g, jsonify, redirect, request, send_file, send_from_directory, session
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -742,22 +743,22 @@ def who():
                 session.clear()
                 g.expired = True
                 return None
-            return {"name": n, "role": u["role"]}
+            return {"name": n, "role": u["role"], **({"sso": u["sso"].get("n", "")} if isinstance(u.get("sso"), dict) else {})}
         session.clear()
     if session.get("g") and conf()["guest"]:
         return {"name": "Guest", "role": "guest"}
     return None
 
 
-ADMIN_GET = ("/api/users", "/api/storage", "/api/hostkeys", "/api/security", "/api/unifi", "/api/notify")  # reading these needs an admin
+ADMIN_GET = ("/api/users", "/api/storage", "/api/hostkeys", "/api/security", "/api/unifi", "/api/notify", "/api/sso")  # reading these needs an admin
 PASSIVE = {"/api/data", "/api/servers"}  # background polling: does not count as someone using the page
-OPEN = {("GET", "/vendor/chart.umd.min.js"), ("GET", "/"), ("GET", "/healthz"), ("GET", "/api/me"), ("GET", "/api/brand"), ("POST", "/api/login"), ("POST", "/api/setup")}
+OPEN = {("GET", "/vendor/chart.umd.min.js"), ("GET", "/"), ("GET", "/healthz"), ("GET", "/api/me"), ("GET", "/api/brand"), ("POST", "/api/login"), ("POST", "/api/setup"), ("GET", "/api/sso/providers")}
 
 
 @app.before_request
 def guard():
     m, p = ("GET" if request.method == "HEAD" else request.method), request.path
-    if (m, p) in OPEN:
+    if (m, p) in OPEN or (m == "GET" and SSO_PATH.match(p)):
         return None
     me = who()
     if not me:
@@ -1187,6 +1188,439 @@ def test_notify():  # sends one message using one destination's settings as they
     return jsonify(ok=True)
 
 
+# ---- Single sign-on (OpenID Connect): "Sign in with Microsoft / Okta / Keycloak / Authentik / ..." on the sign-in screen.
+# Set up in Settings > Single sign-on (sso.json, 0600). The authorization code flow with PKCE; the ID token's signature, issuer, audience, expiry and nonce are all checked.
+# A signed-in person gets their own Beacon account, kept apart from the password accounts: it is never matched to one by name or email (an email claim can be changed or unverified), and has no password.
+SSO_FILE = os.path.join(DATA, "sso.json")
+SSO_TYPES = ("microsoft", "okta", "keycloak", "authentik", "oidc")
+MS_HOST, MS_GRAPH = "https://login.microsoftonline.com", "https://graph.microsoft.com/v1.0"
+SSO_ALGS = ("RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "HS256", "HS384", "HS512")  # HS*: signed with the client secret, as Authentik does without a signing key
+SSO_PENDING = {}  # state -> a sign-in that has been started: {"pid", "nonce", "verifier", "t"}
+SSO_DOCS, SSO_KEYS, SSO_LAST = {}, {}, {}  # the provider's configuration and signing keys (cached), and how each provider's last sign-in went
+SSO_ID = re.compile(r"^[0-9a-f]{8}$")
+SSO_PATH = re.compile(r"^/api/sso/[0-9a-f]{8}/(login|callback)$")
+SSO_CLAIM = re.compile(r"^[A-Za-z0-9_.:/\-]{1,100}$")
+TENANT = re.compile(r"^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+)$")  # a tenant ID, or a domain such as contoso.onmicrosoft.com
+
+
+class SsoError(Exception):  # a reason that can be shown to the person signing in
+    pass
+
+
+def sso_list(v):  # "a, b" or ["a", "b"] -> ["a", "b"]
+    parts = re.split(r"[,\n]", v) if isinstance(v, str) else v if isinstance(v, list) else []
+    return [str(x).strip()[:200] for x in parts if str(x).strip()][:50]
+
+
+def sso_tidy(d):  # one saved provider, tidied so a hand-edited file can't break anything
+    t = d.get("type") if d.get("type") in SSO_TYPES else "oidc"
+    claim = d["claim"] if isinstance(d.get("claim"), str) and SSO_CLAIM.match(d["claim"]) else "roles" if t == "microsoft" else "groups"
+    return {"id": str(d.get("id") or "")[:8], "type": t, "name": str(d.get("name") or "")[:40], "enabled": d.get("enabled") is True, "tenant": str(d.get("tenant") or ""), "issuer": str(d.get("issuer") or ""),
+            "client_id": str(d.get("client_id") or ""), "client_secret": str(d.get("client_secret") or ""), "verify": t == "microsoft" or d.get("verify") is not False, "scopes": str(d.get("scopes") or "")[:200],
+            "claim": claim, "allow": sso_list(d.get("allow")), "admins": sso_list(d.get("admins")), "role": d.get("role") if d.get("role") in ("viewer", "user") else "viewer", "domains": sso_list(d.get("domains"))}
+
+
+def sso_saved():
+    j = read_json(SSO_FILE, {})
+    j = j if isinstance(j, dict) else {}
+    rows = j.get("providers") if isinstance(j.get("providers"), list) else []
+    return {"public_url": str(j.get("public_url") or ""), "providers": [sso_tidy(d) for d in rows if isinstance(d, dict) and SSO_ID.match(str(d.get("id") or ""))]}
+
+
+def sso_issuer(p):
+    return f"{MS_HOST}/{p['tenant']}/v2.0" if p["type"] == "microsoft" else p["issuer"]  # always the v2.0 endpoint for Microsoft: v1.0 tokens look different
+
+
+def sso_base(c):  # Beacon's public address: what is set, else the address this request came to
+    return c["public_url"] or request.host_url.rstrip("/")
+
+
+def sso_redirect(c, pid):
+    return f"{sso_base(c)}/api/sso/{pid}/callback"
+
+
+def sso_check(j, cur, test=False):  # one provider as the page sends it, checked; a blank client secret keeps the saved one -> (settings, error)
+    t, on = j["type"], j.get("enabled") is True
+    need = test or on
+    secret = (j["client_secret"] if isinstance(j.get("client_secret"), str) else "") or cur["client_secret"]
+    tenant, issuer, client_id = (str(j.get(k) or "").strip() for k in ("tenant", "issuer", "client_id"))
+    claim, scopes = str(j.get("claim") or "").strip(), str(j.get("scopes") or "").strip()
+    if t == "microsoft":
+        if tenant.lower() in ("common", "organizations", "consumers") or (tenant and not TENANT.match(tenant)) or (need and not tenant):
+            return None, "Enter your Microsoft tenant ID or domain (such as contoso.onmicrosoft.com). Common, organizations and consumers aren't supported, because they would let in people from any organization."
+        issuer = ""
+    else:
+        try:
+            p = urllib.parse.urlsplit(issuer)
+            good = p.scheme in ("http", "https") and bool(p.hostname) and not p.query and not p.fragment and len(issuer) <= 300
+        except ValueError:
+            good = False
+        if (issuer and not good) or (need and not issuer):
+            return None, "Enter the issuer URL, starting with https://."
+        tenant = ""
+    if need and not client_id:
+        return None, "Enter the client ID."
+    if claim and not SSO_CLAIM.match(claim):
+        return None, "The role claim can only contain letters, numbers and . _ : / -"
+    if not re.fullmatch(r"[\w:./\- ]{0,200}", scopes):
+        return None, "Extra scopes are separated by spaces."
+    domains = [x.lstrip("@") for x in sso_list(j.get("domains"))]
+    if not all(re.fullmatch(r"[A-Za-z0-9.-]+", x) for x in domains):
+        return None, "Email domains are separated by commas, such as example.com, example.org."
+    d = sso_tidy({**j, "type": t, "enabled": on, "tenant": tenant, "issuer": issuer, "client_id": client_id, "client_secret": secret, "claim": claim, "scopes": scopes, "domains": domains})
+    return d, None
+
+
+def sso_neterr(e):
+    if isinstance(e, ssl.SSLError):
+        return f"The secure connection failed ({str(getattr(e, 'reason', None) or e)[:80]}). If the provider uses a private certificate, untick Check the certificate."
+    if isinstance(e, urllib.error.URLError) and isinstance(e.reason, Exception):
+        return sso_neterr(e.reason)
+    if isinstance(e, TimeoutError):
+        return "The provider took too long to answer."
+    return "Couldn't connect to the provider: " + str(getattr(e, "strerror", None) or e)[:100]
+
+
+def sso_call(url, verify, form=None, body=None, headers=None):  # one request to the provider -> its JSON answer; a refusal becomes the provider's own explanation
+    h = {"User-Agent": f"Beacon/{VERSION}", "Accept": "application/json", **(headers or {})}
+    data = None
+    if form is not None:
+        data, h["Content-Type"] = urllib.parse.urlencode(form).encode(), "application/x-www-form-urlencoded"
+    elif body is not None:
+        data, h["Content-Type"] = json.dumps(body).encode(), "application/json"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=h), timeout=10, context=tls_context(verify)) as r:
+            raw = r.read(2_000_000)
+    except urllib.error.HTTPError as e:
+        try:
+            j = json.loads(e.read(100_000))
+        except ValueError:
+            j = {}
+        err = j.get("error") if isinstance(j, dict) else ""
+        why = str((j.get("error_description") if isinstance(j, dict) else "") or (err.get("message") if isinstance(err, dict) else err) or "")  # Microsoft Graph nests its message
+        raise SsoError((why.splitlines() or [""])[0][:200] or f"The provider answered {e.code} {e.reason}.")
+    except OSError as e:
+        raise SsoError(sso_neterr(e))
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise SsoError("The provider didn't answer with JSON.")
+
+
+def sso_doc(p, fresh=False):  # the provider's OpenID configuration, kept for an hour
+    iss, now = sso_issuer(p), time.time()
+    key = (p["id"], iss)
+    if not fresh and key in SSO_DOCS and now - SSO_DOCS[key][0] < 3600:
+        return SSO_DOCS[key][1]
+    try:
+        doc = sso_call(iss.rstrip("/") + "/.well-known/openid-configuration", p["verify"])
+    except SsoError as e:
+        raise SsoError(f"Couldn't read the provider's configuration: {e} Check the {'tenant' if p['type'] == 'microsoft' else 'issuer URL'}.")
+    if not isinstance(doc, dict) or not all(isinstance(doc.get(k), str) and doc[k].startswith("http") for k in ("issuer", "authorization_endpoint", "token_endpoint", "jwks_uri")):
+        raise SsoError("That address didn't return an OpenID Connect configuration. Check the issuer URL.")
+    if p["type"] == "microsoft":  # asked for by tenant name or ID, Microsoft names the tenant by its ID in the issuer
+        good = re.fullmatch(re.escape(MS_HOST) + r"/[0-9a-fA-F-]{36}/v2\.0", doc["issuer"]) is not None
+    else:
+        good = doc["issuer"].rstrip("/") == iss.rstrip("/")
+    if not good:
+        raise SsoError(f"The provider names its issuer as {doc['issuer'][:100]}, which isn't the address entered here.")
+    if not fresh:
+        SSO_DOCS[key] = (now, doc)
+    return doc
+
+
+def sso_jwk(keys, kid):
+    ks = [k for k in keys if isinstance(k, dict) and k.get("use", "sig") == "sig" and k.get("kty") in ("RSA", "EC")]
+    if kid:
+        ks = [k for k in ks if k.get("kid") == kid]
+    return ks[0] if ks and (kid or len(ks) == 1) else None
+
+
+def sso_key(p, doc, kid):  # the signing key for a token, fetched again (at most every 30 seconds) when it isn't known: providers rotate them
+    uri, now = doc["jwks_uri"], time.time()
+    stamp, keys = SSO_KEYS.get(uri, (0, []))
+    jwk = sso_jwk(keys, kid) if now - stamp < 3600 else None
+    if not jwk and now - stamp > 30:
+        j = sso_call(uri, p["verify"])
+        keys = j.get("keys") if isinstance(j, dict) and isinstance(j.get("keys"), list) else []
+        SSO_KEYS[uri] = (now, keys)
+        jwk = sso_jwk(keys, kid)
+    if not jwk:
+        raise SsoError("The provider's signing key for this sign-in wasn't found.")
+    try:
+        return jwt.PyJWK(jwk).key
+    except Exception:
+        raise SsoError("The provider's signing key couldn't be read.")
+
+
+def sso_verify(p, doc, token, nonce):  # the ID token's signature, issuer, audience, expiry and nonce -> its claims
+    try:
+        alg = jwt.get_unverified_header(token).get("alg")
+        kid = jwt.get_unverified_header(token).get("kid")
+    except jwt.PyJWTError:
+        raise SsoError("The provider's ID token couldn't be read.")
+    if alg not in SSO_ALGS:
+        raise SsoError(f"The ID token is signed with {str(alg)[:20]}, which Beacon doesn't accept.")
+    if alg.startswith("HS"):  # only ever checked against the client secret, never against a published key
+        if not p["client_secret"]:
+            raise SsoError("The ID token is signed with the client secret, but none is set here.")
+        key = p["client_secret"]
+    else:
+        key = sso_key(p, doc, kid)
+    try:
+        claims = jwt.decode(token, key, algorithms=[alg], audience=p["client_id"], issuer=doc["issuer"], leeway=60, options={"require": ["exp", "iss", "aud", "sub"]})
+    except jwt.ExpiredSignatureError:
+        raise SsoError("The ID token has already expired. Check that this server's clock is right.")
+    except jwt.ImmatureSignatureError:
+        raise SsoError("The ID token isn't valid yet. Check that this server's clock is right.")
+    except jwt.InvalidAudienceError:
+        raise SsoError("The ID token was issued for a different client ID.")
+    except jwt.InvalidIssuerError:
+        raise SsoError("The ID token came from a different issuer than expected.")
+    except jwt.InvalidSignatureError:
+        raise SsoError("The ID token's signature didn't check out.")
+    except jwt.PyJWTError:
+        raise SsoError("The ID token didn't check out.")
+    aud = claims.get("aud")
+    if not isinstance(claims.get("sub"), str) or (isinstance(aud, list) and len(aud) > 1 and claims.get("azp") != p["client_id"]):
+        raise SsoError("The ID token didn't check out.")
+    if not isinstance(claims.get("nonce"), str) or not secrets.compare_digest(claims["nonce"].encode(), nonce.encode()):
+        raise SsoError("That sign-in didn't match the one that was started. Please try again.")
+    return claims
+
+
+def claim_values(claims, path):  # a claim as a list of strings: "roles", or a nested one such as "realm_access.roles"
+    v = claims.get(path) if path in claims else None
+    if v is None:
+        v = claims
+        for k in path.split("."):
+            v = v.get(k) if isinstance(v, dict) else None
+    return [str(x) for x in v] if isinstance(v, list) else [str(v)] if isinstance(v, (str, int)) and not isinstance(v, bool) and str(v) else []
+
+
+def sso_role(p, vals):  # admin if one of the admin values is there; otherwise the default role, unless "allowed" is set and nothing in it is -> None
+    low = {x.lower() for x in vals}
+    if any(a.lower() in low for a in p["admins"]):
+        return "admin"
+    if p["allow"] and not any(a.lower() in low for a in p["allow"]):
+        return None
+    return p["role"]
+
+
+def sso_scope(p):
+    s = ["openid", "profile", "email"] + (["User.Read"] if p["type"] == "microsoft" and p["claim"] == "groups" else []) + p["scopes"].split()  # User.Read lets Beacon ask Microsoft Graph for the groups when there are too many for the token
+    return " ".join(dict.fromkeys(s))
+
+
+@locked
+def sso_user(p, sub, role, email, display):  # find or create this person's account, bring its role up to date, and sign them in
+    lst = users()
+    u = next((x for x in lst if isinstance(x.get("sso"), dict) and x["sso"].get("p") == p["id"] and x["sso"].get("s") == sub), None)
+    if u is None:
+        taken, base, n = {x["name"].lower() for x in lst} | {"guest", USER.lower()}, (re.sub(r"\s+", " ", display).strip()[:36] or "SSO user"), 1
+        name = base
+        while name.lower() in taken:
+            n += 1
+            name = f"{base} {n}"
+        u = {"name": name, "hash": "!" + secrets.token_hex(16), "role": role, "email": email, "sso": {"p": p["id"], "s": sub, "n": p["name"]}}  # the hash can never match a password; it also ties the session to this account
+        lst.append(u)
+    else:
+        u["role"], u["sso"]["n"] = role, p["name"]
+        if email:
+            u["email"] = email
+    save_users(lst)
+    session.clear()
+    session["u"], session["h"], session.permanent = u["name"], u["hash"][-12:], False
+    session["t"], session["r"] = int(time.time()), 0
+    return u
+
+
+def sso_signin(p, doc, claims, access):
+    c = claims
+    want = p["allow"] or p["admins"]
+    if (want and not claim_values(c, p["claim"])) or not any(isinstance(c.get(k), str) for k in ("email", "preferred_username", "name")):  # something the ID token lacks may be in userinfo
+        if access and isinstance(doc.get("userinfo_endpoint"), str):
+            try:
+                info = sso_call(doc["userinfo_endpoint"], p["verify"], headers={"Authorization": "Bearer " + access})
+                if isinstance(info, dict) and str(info.get("sub")) == c["sub"]:
+                    for k, v in info.items():
+                        c.setdefault(k, v)
+            except SsoError:
+                pass  # the ID token alone is enough to sign in
+    vals = claim_values(c, p["claim"])
+    if p["type"] == "microsoft" and p["claim"] == "groups" and not vals and "groups" in (c.get("_claim_names") or {}) and access:  # in too many groups for the token: ask Graph
+        try:
+            vals = [str(x) for x in sso_call(f"{MS_GRAPH}/me/getMemberObjects", True, body={"securityEnabledOnly": False}, headers={"Authorization": "Bearer " + access}).get("value", [])]
+        except SsoError as e:
+            raise SsoError(f"This account is in too many groups for the sign-in token, and the list couldn't be fetched from Microsoft Graph ({e}). Use an app role instead.")
+    role = sso_role(p, vals)
+    if not role:
+        raise SsoError("You signed in, but this account isn't allowed to use Beacon. Ask an admin to give you access at the identity provider.")
+    email = next((c[k].strip() for k in ("email", "preferred_username", "upn") if isinstance(c.get(k), str) and EMAIL.match(c[k].strip())), "")
+    if p["domains"]:
+        if email.rsplit("@", 1)[-1].lower() not in {x.lower() for x in p["domains"]}:
+            raise SsoError("Sign-in is limited to certain email domains, and this account's isn't one of them.")
+        if c.get("email_verified") is False:
+            raise SsoError("The identity provider hasn't verified this account's email address.")
+    display = next((c[k].strip() for k in ("name", "preferred_username", "email") if isinstance(c.get(k), str) and c[k].strip()), "") or email.split("@")[0]
+    return sso_user(p, c["sub"], role, email, display)
+
+
+def sso_fail(pid, msg):  # back to the sign-in screen with the reason, which it reads from a short-lived cookie (a link can't put words on that screen)
+    msg = re.sub(r"\s+", " ", str(msg)).strip()[:300]
+    if SSO_ID.match(pid):
+        SSO_LAST[pid] = {"ts": time.time(), "ok": False, "error": msg, "user": ""}
+    print(f"single sign-on failed: {msg}", flush=True)
+    r = redirect("/")
+    r.set_cookie("beacon_sso_err", urllib.parse.quote(msg), max_age=120, samesite="Lax", secure=flag("COOKIE_SECURE"), path="/")
+    return r
+
+
+@app.get("/api/sso/providers")
+def sso_providers():  # public: the sign-in screen's buttons
+    return jsonify(providers=[{"id": p["id"], "name": p["name"], "type": p["type"]} for p in sso_saved()["providers"] if p["enabled"]])
+
+
+@app.get("/api/sso/<pid>/login")
+def sso_login(pid):
+    try:
+        c = sso_saved()
+        p = next((x for x in c["providers"] if x["id"] == pid and x["enabled"]), None)
+        if not p:
+            raise SsoError("That sign-in option isn't available.")
+        doc, now = sso_doc(p), time.time()
+        for k, v in list(SSO_PENDING.items()):  # a snapshot: other threads add and remove sign-ins too
+            if now - v["t"] > 600:
+                SSO_PENDING.pop(k, None)
+        if len(SSO_PENDING) > 500:
+            raise SsoError("Too many sign-ins are in progress. Try again in a minute.")
+        state, nonce, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(24), secrets.token_urlsafe(48)
+        SSO_PENDING[state] = {"pid": pid, "nonce": nonce, "verifier": verifier, "t": now}
+        q = {"response_type": "code", "client_id": p["client_id"], "redirect_uri": sso_redirect(c, pid), "scope": sso_scope(p), "state": state, "nonce": nonce,
+             "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode(), "code_challenge_method": "S256"}
+        if p["type"] == "microsoft":
+            q["response_mode"] = "query"
+        url = doc["authorization_endpoint"]
+        r = redirect(url + ("&" if "?" in url else "?") + urllib.parse.urlencode(q))
+        r.set_cookie("beacon_sso", state, max_age=600, httponly=True, samesite="Lax", secure=flag("COOKIE_SECURE"), path="/api/sso/")  # ties the sign-in to this browser
+        return r
+    except SsoError as e:
+        return sso_fail(pid, str(e))
+
+
+@app.get("/api/sso/<pid>/callback")
+def sso_callback(pid):
+    try:
+        c = sso_saved()
+        p = next((x for x in c["providers"] if x["id"] == pid and x["enabled"]), None)
+        state, cookie = request.args.get("state", ""), request.cookies.get("beacon_sso", "")
+        pend = SSO_PENDING.pop(state, None)  # a sign-in can be completed once
+        if not (p and pend and pend["pid"] == pid and time.time() - pend["t"] < 600 and state.isascii() and cookie.isascii() and secrets.compare_digest(cookie.encode(), state.encode())):
+            raise SsoError("That sign-in expired, or it was started in a different browser. Please try again.")
+        if request.args.get("error"):
+            why = request.args.get("error_description") or request.args["error"]
+            raise SsoError(((why.splitlines() or [""])[0])[:200])
+        code = request.args.get("code", "")
+        if not code:
+            raise SsoError("The provider didn't send a sign-in code.")
+        doc = sso_doc(p)
+        form = {"grant_type": "authorization_code", "code": code, "redirect_uri": sso_redirect(c, pid), "client_id": p["client_id"], "code_verifier": pend["verifier"]}
+        h, methods = {}, doc.get("token_endpoint_auth_methods_supported")
+        if p["client_secret"]:
+            if isinstance(methods, list) and "client_secret_post" not in methods and "client_secret_basic" in methods:
+                h["Authorization"] = "Basic " + base64.b64encode(f"{urllib.parse.quote(p['client_id'], safe='')}:{urllib.parse.quote(p['client_secret'], safe='')}".encode()).decode()
+            else:
+                form["client_secret"] = p["client_secret"]
+        tok = sso_call(doc["token_endpoint"], p["verify"], form=form, headers=h)
+        if not isinstance(tok, dict) or not isinstance(tok.get("id_token"), str):
+            raise SsoError("The provider didn't return an ID token. Check that it allows the openid scope for this client.")
+        u = sso_signin(p, doc, sso_verify(p, doc, tok["id_token"], pend["nonce"]), tok.get("access_token") if isinstance(tok.get("access_token"), str) else "")
+        SSO_LAST[pid] = {"ts": time.time(), "ok": True, "error": "", "user": u["name"]}
+        r = redirect("/")
+    except SsoError as e:
+        r = sso_fail(pid, str(e))
+    except Exception as e:  # the log has the details; the person sees something short
+        print("single sign-on error:", repr(e), flush=True)
+        r = sso_fail(pid, "Sign-in failed. The Beacon log has the details.")
+    r.delete_cookie("beacon_sso", path="/api/sso/")
+    return r
+
+
+def sso_pub(p, c):  # a provider as the page sees it: no client secret
+    return {**{k: p[k] for k in ("id", "type", "name", "enabled", "tenant", "issuer", "client_id", "verify", "scopes", "claim", "role")}, "allow": ", ".join(p["allow"]), "admins": ", ".join(p["admins"]),
+            "domains": ", ".join(p["domains"]), "secret": bool(p["client_secret"]), "redirect": sso_redirect(c, p["id"])}
+
+
+@app.get("/api/sso")
+def sso_info():  # admin
+    c = sso_saved()
+    return jsonify(public_url=c["public_url"], base=sso_base(c), now=time.time(), last=SSO_LAST, providers=[sso_pub(p, c) for p in c["providers"]])
+
+
+@app.put("/api/sso")
+@locked
+def set_sso():  # Beacon's public address and/or the whole list of providers; anything left out stays as it is
+    j, cur = request.get_json(silent=True) or {}, sso_saved()
+    new = {"public_url": cur["public_url"], "providers": cur["providers"]}
+    if "public_url" in j:
+        u = str(j["public_url"] or "").strip().rstrip("/")
+        try:
+            s = urllib.parse.urlsplit(u)
+            good = not u or (s.scheme in ("http", "https") and bool(s.hostname) and not s.query and not s.fragment and len(u) <= 300)
+        except ValueError:
+            good = False
+        if not good:
+            return bad("Enter Beacon's address like https://beacon.example.com, or leave it blank.")
+        new["public_url"] = u
+    if "providers" in j:
+        rows, old, out, ids, names = j["providers"], {p["id"]: p for p in cur["providers"]}, [], set(), set()
+        if not isinstance(rows, list) or len(rows) > 20:
+            return bad("Add up to 20 providers.")
+        for r in rows:
+            r = r if isinstance(r, dict) else {}
+            name = str(r.get("name", "")).strip()[:40]
+            if not name or name.lower() in names:
+                return bad("Give every provider its own name." if name else "Give every provider a name.")
+            names.add(name.lower())
+            t, rid = r.get("type"), str(r.get("id") or "")
+            if t not in SSO_TYPES:
+                return bad(f"{name}: unknown kind of provider.")
+            was = old.get(rid) if old.get(rid, {}).get("type") == t else None
+            d, err = sso_check({**r, "type": t}, was or sso_tidy({"type": t}))
+            if err:
+                return bad(f"{name}: {err}")
+            if not (rid not in ids and (was or (SSO_ID.match(rid) and rid not in old))):  # a new provider may bring its own id (the page shows its redirect address before saving)
+                rid = secrets.token_hex(4)
+            ids.add(rid)
+            out.append({**d, "id": rid, "name": name})
+        new["providers"] = out
+        for k in [k for k in SSO_LAST if k not in ids]:
+            del SSO_LAST[k]
+    write_private(SSO_FILE, new)
+    SSO_DOCS.clear()
+    SSO_KEYS.clear()
+    return sso_info()
+
+
+@app.post("/api/sso/test")
+def test_sso():  # checks that the provider can be reached and answers like an OpenID Connect provider, using the settings as they are on the page
+    j, c = request.get_json(silent=True) or {}, sso_saved()
+    t = j.get("type")
+    if t not in SSO_TYPES:
+        return bad("Unknown kind of provider.")
+    was = next((p for p in c["providers"] if p["id"] == j.get("id") and p["type"] == t), None)
+    d, err = sso_check({**j, "type": t}, was or sso_tidy({"type": t}), test=True)
+    if err:
+        return jsonify(ok=False, error=err)
+    d["id"] = str(j.get("id") or "")
+    try:
+        doc = sso_doc(d, fresh=True)
+        keys = sso_call(doc["jwks_uri"], d["verify"])
+    except SsoError as e:
+        return jsonify(ok=False, error=str(e))
+    return jsonify(ok=True, issuer=doc["issuer"], host=urllib.parse.urlsplit(doc["authorization_endpoint"]).netloc, keys=len(keys.get("keys", [])) if isinstance(keys, dict) and isinstance(keys.get("keys"), list) else 0)
+
+
 @app.get("/healthz")
 def healthz():
     return "ok"
@@ -1395,6 +1829,8 @@ def change_password():
     u = next((x for x in lst if x["name"] == who()["name"]), None)
     if not u:
         return bad("Guests can't change a password.", 403)
+    if u.get("sso"):
+        return bad("This account signs in through " + str(u["sso"].get("n", "single sign-on")) + ", so its password is managed there.", 403)
     recent = recent_fails("pw:" + u["name"])  # guessing the current password is limited like signing in
     if len(recent) >= conf()["max_attempts"]:
         return bad("Too many attempts. Try again in a few minutes.", 429)
@@ -1411,7 +1847,7 @@ def change_password():
 
 @app.get("/api/users")
 def list_users():
-    return jsonify(users=[{"name": u["name"], "role": u["role"], "email": u.get("email", "")} for u in users()], guest=conf()["guest"])
+    return jsonify(users=[{"name": u["name"], "role": u["role"], "email": u.get("email", ""), "sso": str(u["sso"].get("n", "")) if isinstance(u.get("sso"), dict) else ""} for u in users()], guest=conf()["guest"])
 
 
 @app.post("/api/users")
@@ -1436,10 +1872,12 @@ def edit_user(name):
     u = next((x for x in lst if x["name"] == name), None)
     if not u:
         return bad("Not found.", 404)
+    if u.get("sso"):
+        return bad("Roles for single sign-on accounts come from the identity provider, and they have no password.")
     if "role" in j:
         if j["role"] not in ("admin", "user", "viewer"):
             return bad("Unknown role.")
-        if u["role"] == "admin" and j["role"] != "admin" and sum(x["role"] == "admin" for x in lst) < 2:
+        if u["role"] == "admin" and j["role"] != "admin" and sum(x["role"] == "admin" and not x.get("sso") for x in lst) < 2:
             return bad("There has to be at least one admin.")
         u["role"] = j["role"]
     if j.get("password"):
@@ -1459,7 +1897,7 @@ def delete_user(name):
     u = next((x for x in lst if x["name"] == name), None)
     if not u:
         return bad("Not found.", 404)
-    if u["role"] == "admin" and sum(x["role"] == "admin" for x in lst) < 2:
+    if u["role"] == "admin" and not u.get("sso") and sum(x["role"] == "admin" and not x.get("sso") for x in lst) < 2:  # single sign-on admins don't count: their role can change at their next sign-in
         return bad("There has to be at least one admin.")
     save_users([x for x in lst if x is not u])
     return jsonify(ok=True)

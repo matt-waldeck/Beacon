@@ -46,6 +46,19 @@ A message goes out after a device has failed a few checks in a row (3 by default
 
 Webhook addresses and mail passwords are kept on the server and never sent back to the page. If a message can't be sent, the page says why on that destination's card.
 
+## Single sign-on
+
+Settings > Single sign-on lets people sign in with your organization's identity provider instead of a Beacon password. It uses OpenID Connect, so it works with **Microsoft 365 (Entra ID)**, **Okta**, **Keycloak**, **Authentik** and any other provider that has an OpenID Connect discovery document. Each provider you switch on adds a "Sign in with…" button under the password form. SAML isn't supported.
+
+To add one, choose **Configure…**, pick the provider, and register the **redirect address** shown for it (`https://your-beacon/api/sso/<id>/callback`) at the provider, which also gives you the client ID and secret. Set **Beacon's address** on the same page to the address people use in their browser (the one behind your reverse proxy); the redirect addresses are built from it. **Test** checks that Beacon can reach the provider, and one real sign-in checks the client ID and secret.
+
+- **Accounts:** the first time someone signs in, Beacon creates an account for them with no password. It is kept apart from the accounts you create under Users, even when the name or email matches, so signing in through a provider can never take over one of those. Delete the account under Users to remove it (and to cut off a session straight away).
+- **Roles:** set again at every sign-in. Someone with one of the **admin values** (a role, or group, in the claim you choose) is an admin; everyone else gets the default role (viewer or user). **Only allow** limits sign-in to people with one of those values, and **Email domains** limits it by address. Who may sign in at all is best controlled at the provider (Microsoft's "Assignment required", an Authentik policy, and so on); these are an extra check. There always has to be an admin with a password, and accounts from a provider don't count.
+- **Microsoft 365:** enter your tenant ID or domain; `common`, `organizations` and `consumers` aren't accepted, because they would let in people from any organization. Beacon uses the v2.0 endpoint. The simplest way to give roles is to add **app roles** (such as `Beacon.Admin`) to the app registration, assign people or groups to them under Enterprise applications, and enter the role's value as an admin value (the claim is `roles`). Groups work too (claim `groups`, with group IDs); for people in too many groups for the token, Beacon asks Microsoft Graph for the list, which is why it then also asks for the `User.Read` permission. Microsoft's email claim is optional, so Beacon falls back on the sign-in name. Client secrets expire (at most after 24 months), so note the date.
+- **Okta, Keycloak, Authentik:** use the issuer URL (`https://dev-123456.okta.com`, `https://keycloak.example.com/realms/home`, `https://authentik.example.com/application/o/beacon/`). The role claim is `groups` unless you change it; Keycloak's realm roles are `realm_access.roles`. Okta needs `groups` in **Extra scopes**. Authentik tokens signed with the client secret (when no signing key is chosen) are accepted.
+
+Sign-in uses the authorization code flow with PKCE. Beacon checks the ID token's signature, issuer, audience, expiry and nonce, and the sign-in has to finish in the same browser that started it. A failed sign-in returns to the sign-in screen with the reason. Beacon doesn't sign people out of the provider, or check with it again during a session: the usual inactivity timeout applies. This needs PyJWT, which is in `requirements.txt`, so rebuild the image after updating.
+
 ## UniFi API
 
 Open Settings > UniFi, choose **Configure…** and add each UniFi Network application: a name, its address (for example `https://192.168.1.10:8443`), an API key (create one in the application under Settings > Control Plane > Integrations), and the site if it isn't `default`. **Test** tries the settings without saving. Beacon then asks each controller for every device's CPU, memory, load, uptime, throughput and wireless client count, instead of opening an SSH session to every device. It uses the official Network API, so you need a recent Network application. The page lists every site with a glowing status light, the controller type and version, when Beacon last heard from it, and how many devices it has.
@@ -66,7 +79,7 @@ Open Settings > UniFi, choose **Configure…** and add each UniFi Network applic
 - SSH host keys are pinned on first use: the first time Beacon connects to a device it remembers that device's key (in `./data/known_hosts`), and after that it refuses to connect if the key changes, so the shared password is never sent to an impostor. The first connection is trusted, so add devices on a network you trust. If you reset or replace a device, use Settings > Security > Forget SSH host keys to choose which devices to trust again.
 - The container starts as root only to make `./data` writable, then runs Beacon as an unprivileged user (ID 10001).
 - Changing a password has the same limit on wrong guesses, counted per person.
-- The shared SSH password, the UniFi API keys, the webhook address and the mail password never leave the server. The sites' API keys are kept in `./data/unifi.json` and the notification settings in `./data/notify.json`: readable only by Beacon, but not encrypted.
+- The shared SSH password, the UniFi API keys, the single sign-on client secrets, the webhook address and the mail password never leave the server. The sites' API keys are kept in `./data/unifi.json`, the notification settings in `./data/notify.json` and the single sign-on settings in `./data/sso.json`: readable only by Beacon, but not encrypted.
 
 ## Updating
 
@@ -74,7 +87,7 @@ Replace the files (including the new `entrypoint.sh`) and run `docker compose up
 
 ## Tests
 
-`tests/` has the checks used before each release. `python3 tests/storage_test.py`, `tests/setup_test.py`, `tests/hostkey_test.py`, `tests/unifi_test.py` (a fake controller on localhost) and `tests/notify_test.py` (a fake webhook receiver and mail server on localhost) need only Flask and runs against a throwaway database with no real devices. `tests/ui_smoke.py`, `tests/ui_storage.py` and `tests/ui_notify.py` drive a real browser through a simulated Beacon and need Playwright with Chromium (`pip install playwright && playwright install chromium`).
+`tests/` has the checks used before each release. `python3 tests/storage_test.py`, `tests/setup_test.py`, `tests/hostkey_test.py`, `tests/unifi_test.py` (a fake controller on localhost), `tests/notify_test.py` (a fake webhook receiver and mail server on localhost) and `tests/sso_test.py` (a fake identity provider that signs real tokens) need only Flask (and PyJWT, which is in `requirements.txt`) and run against a throwaway database with no real devices. `tests/ui_smoke.py`, `tests/ui_storage.py`, `tests/ui_notify.py` and `tests/ui_sso.py` drive a real browser through a simulated Beacon and need Playwright with Chromium (`pip install playwright && playwright install chromium`).
 
 ## Icons
 
