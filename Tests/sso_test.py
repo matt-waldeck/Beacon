@@ -91,8 +91,9 @@ put(providers=keep("Keycloak", "Authentik", "Okta", "Microsoft 365", Keycloak={"
 c = anon(); r = c.get(f"/api/sso/{ids['Keycloak']}/login"); loc = urllib.parse.urlsplit(r.headers["Location"]); q = {k: v[0] for k, v in urllib.parse.parse_qs(loc.query).items()}
 chk("starting goes to the provider's sign-in page with a state, a nonce and PKCE", (r.status_code, r.headers["Location"].startswith(idp.base + "/authorize?"), q["response_type"], q["client_id"], q["scope"], q["code_challenge_method"], len(q["state"]) > 20, len(q["nonce"]) > 20, "response_mode" in q), (302, True, "code", "beacon-client", "openid profile email", "S256", True, True, False))
 chk("with the redirect address that was shown", q["redirect_uri"], f"https://beacon.home.lan/api/sso/{ids['Keycloak']}/callback")
-ck = [x for x in r.headers.getlist("Set-Cookie") if x.startswith("beacon_sso=")][0]
-chk("and a cookie ties it to this browser", (q["state"] in ck, "HttpOnly" in ck, "SameSite=Lax" in ck, "Path=/api/sso/" in ck), (True, True, True, True))
+ck = [x for x in r.headers.getlist("Set-Cookie") if x.startswith("beacon_session=")][0]
+with c.session_transaction() as sess: pending = dict(sess.get("sso") or {})
+chk("the sign-in in progress is kept in this browser's own signed session cookie, not in memory on the server", (pending.get("s") == q["state"], pending.get("p") == ids["Keycloak"], "HttpOnly" in ck, "SameSite=Lax" in ck, hasattr(m, "SSO_PENDING")), (True, True, True, True, False))
 chk("extra scopes are asked for", urllib.parse.parse_qs(urllib.parse.urlsplit(anon().get(f"/api/sso/{ids['Authentik']}/login").headers["Location"]).query)["scope"][0], "openid profile email extra_scope")
 r = c.get(idp.authorize(r.headers["Location"], KC_ISS, claims={"email": "alice@home.lan", "name": "Alice Adams", "realm_access": {"roles": ["beacon-admin", "other"]}}, sub="kc-alice"))
 chk("coming back signs the person in", (r.status_code, r.headers["Location"], err(r), me(c)), (302, "/", "", {"name": "Alice Adams", "role": "admin", "sso": "Keycloak"}))
@@ -197,5 +198,18 @@ m.save_users([x for x in m.users() if x["name"] != "boss"] + [{**x, "name": "bos
 chk("the provider list is cleared when settings change, so a changed issuer is read afresh", (put(providers=keep("Keycloak", "Authentik", "Okta", "Microsoft 365")).status_code, m.SSO_DOCS, ), (200, {}))
 chk("a sign-in is not offered once a provider is turned off", (put(providers=keep("Keycloak", "Authentik", "Okta", "Microsoft 365", Keycloak={"enabled": False})).status_code, "isn't available" in err(anon().get(f"/api/sso/{ids['Keycloak']}/login"))), (200, True))
 chk("how the last sign-in went is kept for the page", (get()["last"][ids["Authentik"]]["ok"], isinstance(get()["last"][ids["Keycloak"]]["error"], str)), (True, True))
+
+print("== floods and failures ==", file=REAL)
+put(providers=keep("Keycloak", "Authentik", "Okta", "Microsoft 365", Keycloak={"enabled": True})); c = anon(); r = c.get(f"/api/sso/{ids['Keycloak']}/login")
+for _ in range(600): anon().get(f"/api/sso/{ids['Keycloak']}/login")
+c.get(idp.authorize(r.headers["Location"], KC_ISS, claims={"name": "Patient"}, sub="kc-pt"))
+chk("a real sign-in still works after a flood of others being started", (me(c) or {}).get("name"), "Patient")
+put(providers=keep("Keycloak", "Authentik", "Okta", "Microsoft 365") + [{**KC, "name": "Down", "issuer": "http://127.0.0.1:1/x"}]); did = pids()["Down"]
+calls = []; orig = m.sso_call; m.sso_call = lambda *a, **k: (calls.append(a[0]), orig(*a, **k))[1]
+e1 = err(anon().get(f"/api/sso/{did}/login")); n1 = len(calls); e2 = err(anon().get(f"/api/sso/{did}/login")); e3 = err(anon().get(f"/api/sso/{did}/login"))
+chk("a provider that can't be reached is tried once, then not again for a while, so clicking sign-in over and over can't tie the server up", (bool(e1), e2 == e1 == e3, n1, len(calls)), (True, True, 1, 1))
+m.SSO_BAD.clear(); anon().get(f"/api/sso/{did}/login"); chk("(it is tried again after that)", len(calls), 2); m.sso_call = orig
+c = anon(); go(c, ids["Keycloak"], KC_ISS, claims={"name": "Eve\u202eNom\x07 <b>x</b>\n\tY"}, sub="kc-ctl")
+chk("control and direction-changing characters never reach an account name", (me(c) or {}).get("name"), "EveNom <b>x</b> Y")
 sys.stdout = REAL
 print(f"{bad[0] - bad[1]}/{bad[0]} passed"); sys.exit(1 if bad[1] else 0)

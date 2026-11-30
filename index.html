@@ -584,14 +584,14 @@ function icon(a) {  // emoji as-is, an image address as an image; blank = Beacon
   span.append(img); return span;
 }
 
-const bandRows = b => bandsOn && b ? BANDS.filter(k => b[k] != null).map(k => `<dt class="sub">${k} GHz</dt><dd>${b[k]}</dd>`).join("") : "";
+const bandRows = b => bandsOn && b ? BANDS.filter(k => b[k] != null).map(k => `<dt class="sub">${k} GHz</dt><dd>${esc(b[k])}</dd>`).join("") : "";
 function devFacts(d) {
   const s = d.series, last = s.at(-1) || {}, info = [...s].reverse().find(x => x.model) || {};
   if (!s.length) return "<p>Waiting for first sample…</p>";
   if (last.error) return `<p class="bad">Unreachable: ${esc(last.error)}</p>`;
   return `<dl><dt>Model</dt><dd>${esc(info.model)}</dd><dt>Firmware</dt><dd>${esc(info.version)}</dd>
-    <dt>Uptime</dt><dd>${last.uptime ? up(last.uptime) : "–"}</dd>${last.clients != null ? `<dt>Wireless clients</dt><dd>${last.clients}</dd>` + bandRows(last.bands) : ""}
-    <dt>Load</dt><dd>${esc(last.load)}</dd>${last.poe != null ? `<dt>PoE draw</dt><dd>${last.poe} W</dd>` : ""}</dl>`;
+    <dt>Uptime</dt><dd>${last.uptime ? up(last.uptime) : "–"}</dd>${last.clients != null ? `<dt>Wireless clients</dt><dd>${esc(last.clients)}</dd>` + bandRows(last.bands) : ""}
+    <dt>Load</dt><dd>${esc(last.load)}</dd>${last.poe != null ? `<dt>PoE draw</dt><dd>${esc(last.poe)} W</dd>` : ""}</dl>`;
 }
 function srvFacts(s) {  // works on raw results and on averaged steps (which carry n = results, d = no reply, max)
   const l = s.series.at(-1), cnt = x => x.n ?? 1, downs = x => x.d ?? (x.ms == null ? 1 : 0), w = x => cnt(x) - downs(x), up = s.series.filter(x => x.ms != null);

@@ -87,7 +87,7 @@ Replace the files (including the new `entrypoint.sh`) and run `docker compose up
 
 ## Tests
 
-`tests/` has the checks used before each release. `python3 tests/storage_test.py`, `tests/setup_test.py`, `tests/hostkey_test.py`, `tests/unifi_test.py` (a fake controller on localhost), `tests/notify_test.py` (a fake webhook receiver and mail server on localhost) and `tests/sso_test.py` (a fake identity provider that signs real tokens) need only Flask (and PyJWT, which is in `requirements.txt`) and run against a throwaway database with no real devices. `tests/ui_smoke.py`, `tests/ui_storage.py`, `tests/ui_notify.py` and `tests/ui_sso.py` drive a real browser through a simulated Beacon and need Playwright with Chromium (`pip install playwright && playwright install chromium`).
+`tests/` has the checks used before each release. `python3 tests/storage_test.py`, `tests/setup_test.py`, `tests/hostkey_test.py`, `tests/unifi_test.py` (a fake controller on localhost), `tests/notify_test.py` (a fake webhook receiver and mail server on localhost) and `tests/sso_test.py` (a fake identity provider that signs real tokens) and `tests/access_test.py` (who can reach every route, malformed requests, private files) need only Flask (and PyJWT, which is in `requirements.txt`) and run against a throwaway database with no real devices. `tests/ui_smoke.py`, `tests/ui_storage.py`, `tests/ui_notify.py` and `tests/ui_sso.py` drive a real browser through a simulated Beacon and need Playwright with Chromium (`pip install playwright && playwright install chromium`).
 
 ## Icons
 
