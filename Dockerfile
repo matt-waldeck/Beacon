@@ -1,5 +1,5 @@
 FROM python:3.12-slim
-LABEL org.opencontainers.image.title="Beacon" org.opencontainers.image.version="1.0.0"
+LABEL org.opencontainers.image.title="Beacon" org.opencontainers.image.version="1.1.0"
 WORKDIR /app
 # ping needs a raw-socket permission (set on the program itself, so Beacon can run without root); gosu drops root at start-up
 RUN apt-get update && apt-get install -y --no-install-recommends iputils-ping libcap2-bin gosu && rm -rf /var/lib/apt/lists/* \

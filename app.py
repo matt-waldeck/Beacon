@@ -1,15 +1,18 @@
-import base64, functools, hashlib, json, os, queue, re, secrets, shutil, sqlite3, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, functools, hashlib, json, os, queue, re, secrets, shutil, smtplib, socket, sqlite3, ssl, subprocess, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
+import jwt
 import paramiko
-from flask import Flask, g, jsonify, request, send_file, send_from_directory, session
+from flask import Flask, g, jsonify, redirect, request, send_file, send_from_directory, session
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
 DATA = os.environ.get("DATA_DIR", "/data")
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DEFAULT_REPO = os.environ.get("GITHUB_REPO") or "matt-waldeck/beacon"  # where the Feedback page sends people
-CFG, SET, DB, DEV, SRV = (os.path.join(DATA, n) for n in ("config.json", "settings.json", "stats.db", "devices.json", "servers.json"))
+CFG, SET, DB, DEV, SRV, UNIF = (os.path.join(DATA, n) for n in ("config.json", "settings.json", "stats.db", "devices.json", "servers.json", "unifi.json"))
 # Read-only /proc reads work on every UniFi device; mca-dump adds model/firmware/client count where present.
 CMD = "for f in uptime loadavg meminfo stat net/dev; do echo @@$f; cat /proc/$f; done; echo @@mca; mca-dump 2>/dev/null"
 app, wake, swake, dblock, prev = Flask(__name__), threading.Event(), threading.Event(), threading.Lock(), {}
@@ -50,6 +53,18 @@ def write_json(path, obj, **kw):  # write beside, then swap in, so a crash can't
         os.fsync(f.fileno())
     os.replace(tmp, path)
     shutil.copyfile(path, path + ".bak")
+
+
+def write_private(path, obj, **kw):  # like write_json, but never readable by other users on the host
+    tmp = path + ".tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(obj, f, **kw)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    with open(path, "rb") as src, os.fdopen(os.open(path + ".bak", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:  # not copyfile: that would make it readable by others for a moment
+        shutil.copyfileobj(src, out)
+    os.chmod(path + ".bak", 0o600)
 
 
 def cfg():
@@ -132,9 +147,11 @@ def migrate():
         sql("PRAGMA user_version = 1")
 
 
-def save_sample(name, r):
+def save_sample(name, r, notify=True):  # notify=False: the controller is to blame, and it gets its own message
     sql("INSERT INTO samples (dev, ts, data, " + ", ".join("m_" + k for k in METRICS) + ") VALUES (?,?,?," + ",".join("?" * len(METRICS)) + ")",
         (name, r["ts"], json.dumps(r), *(r.get(k) for k in METRICS)))
+    if notify:
+        watch("device", name, "error" not in r, r.get("error", ""))
 
 
 def retention():  # days of history to keep: Settings first, then config.json, then 7
@@ -208,6 +225,28 @@ def ssh_run(d):
         c.close()
 
 
+def mca(raw):  # what mca-dump adds: model, firmware, AP client counts by band, PoE draw. Any odd shape just means fewer extras.
+    r = {}
+    try:
+        m = json.loads(raw)
+        r.update(model=m.get("model"), version=m.get("version"))
+        if "vap_table" in m:  # APs only
+            r["clients"] = sum(v.get("num_sta", 0) for v in m["vap_table"])
+            bands = {}
+            for v in m["vap_table"]:  # radio codes: ng = 2.4 GHz, na = 5 GHz, 6e = 6 GHz
+                b = {"ng": "2.4", "na": "5", "6e": "6"}.get(v.get("radio"))
+                if b:
+                    bands[b] = bands.get(b, 0) + v.get("num_sta", 0)
+            if bands:
+                r["bands"] = bands
+        ports = [p for p in m.get("port_table", []) if "poe_power" in p]
+        if ports:  # only PoE-capable devices report this; otherwise the field is left out
+            r["poe"] = round(sum(float(p["poe_power"] or 0) for p in ports), 1)
+    except (ValueError, AttributeError, TypeError):
+        pass
+    return r
+
+
 def parse(out, d):
     s = dict(re.findall(r"@@(\S+)\n(.*?)(?=\n@@|\Z)", out, re.S))
     mem = {k: int(v) for k, v in re.findall(r"(\w+):\s+(\d+)", s["meminfo"])}
@@ -229,24 +268,11 @@ def parse(out, d):
         r["rx"] = max(0, round(8 * (rx - p["rx"]) / dt))
         r["tx"] = max(0, round(8 * (tx - p["tx"]) / dt))
     prev[d["name"]] = {"ts": now, "idle": idle, "total": total, "rx": rx, "tx": tx}
-    try:
-        m = json.loads(s.get("mca", ""))  # extras only: any odd shape just means no extras
-        r.update(model=m.get("model"), version=m.get("version"))
-        if "vap_table" in m:  # APs only
-            r["clients"] = sum(v.get("num_sta", 0) for v in m["vap_table"])
-            bands = {}
-            for v in m["vap_table"]:  # radio codes: ng = 2.4 GHz, na = 5 GHz, 6e = 6 GHz
-                b = {"ng": "2.4", "na": "5", "6e": "6"}.get(v.get("radio"))
-                if b:
-                    bands[b] = bands.get(b, 0) + v.get("num_sta", 0)
-            if bands:
-                r["bands"] = bands
-        ports = [p for p in m.get("port_table", []) if "poe_power" in p]
-        if ports:  # only PoE-capable devices report this; otherwise the field is left out
-            r["poe"] = round(sum(float(p["poe_power"] or 0) for p in ports), 1)
-    except (ValueError, AttributeError, TypeError):
-        pass
+    r.update(mca(s.get("mca", "")))
     return r
+
+
+HOSTKEY_MSG = "The device's SSH host key has changed, so Beacon did not connect. If you reset or updated the device, use Settings > Security > Forget SSH host keys."
 
 
 def poll(d):
@@ -255,10 +281,329 @@ def poll(d):
     except (KeyError, IndexError):
         r = {"ts": time.time(), "error": "Unexpected reply from the device. Is it a UniFi (Linux) device?"}
     except paramiko.BadHostKeyException:  # nothing was sent: the password is only offered once the key is accepted
-        r = {"ts": time.time(), "error": "The device's SSH host key has changed, so Beacon did not connect. If you reset or updated the device, use Settings > About > Forget SSH host keys."}
+        r = {"ts": time.time(), "error": HOSTKEY_MSG}
     except Exception as e:
         r = {"ts": time.time(), "error": str(e)[:200]}
     save_sample(d["name"], r)
+
+
+# ---- UniFi Network API: the official Integration API with an API key, for as many controllers ("sites") as you like, set up in Settings > UniFi
+# (or one more from UNIFI_URL and UNIFI_API_KEY). With none set up everything is polled over SSH as before.
+RATE_MUL = 1  # the API's uplink rates are read as bits per second (a third-party client documents them so; UniFi's own spec doesn't say). Use 8 if they turn out to be bytes.
+API_NAMES = {}  # device name -> id of the site that answered for it last cycle
+UF = {"conn": {}, "state": {}}  # per site id: where its API lives and how the last check went
+dlock = threading.Lock()  # one device check at a time
+
+
+class UnifiError(Exception):
+    pass
+
+
+def norm_url(u):
+    u = str(u).strip().rstrip("/")
+    if u and "://" not in u:
+        u = "https://" + u
+    p = urllib.parse.urlparse(u)
+    if p.scheme not in ("http", "https") or not p.netloc:
+        raise ValueError("Enter the controller's address, like https://192.168.1.1.")
+    return u
+
+
+def unifi_raw():
+    j = read_json(UNIF, {})
+    return j if isinstance(j, dict) else {}
+
+
+def unifi_saved():  # the saved sites and device-check schedule, tidied so a hand-edited file can't break anything
+    j = unifi_raw()
+    sites = [{"id": str(x["id"]), "name": str(x.get("name") or x["url"])[:40], "url": str(x["url"]), "key": str(x["key"]), "site": str(x.get("site") or "default"), "verify": x.get("verify") is True}
+             for x in (j.get("sites") if isinstance(j.get("sites"), list) else []) if isinstance(x, dict) and x.get("id") and x.get("url") and x.get("key")]
+    d = j.get("discover") if isinstance(j.get("discover"), dict) else {}
+    at, last = str(d.get("at", "")), d.get("last_run")
+    disc = {"enabled": d.get("enabled") is not False, "mode": "hours" if d.get("mode") == "hours" else "daily", "hours": whole(d.get("hours", 24), 24, 1, 168),
+            "at": at if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at) else "01:00", "last_run": last if isinstance(last, (int, float)) else None,
+            "last_added": [str(n) for n in d["last_added"]][:50] if isinstance(d.get("last_added"), list) else [], "last_errors": d["last_errors"] if isinstance(d.get("last_errors"), dict) else {}}
+    return {"sites": sites, "discover": disc, "ignored": [str(i) for i in j["ignored"]] if isinstance(j.get("ignored"), list) else []}
+
+
+def unifi_env():  # the first way of setting this up: UNIFI_URL and UNIFI_API_KEY in the environment count as one more site
+    url, key = os.environ.get("UNIFI_URL", "").strip(), os.environ.get("UNIFI_API_KEY", "").strip()
+    try:
+        url = norm_url(url) if url and key else ""
+    except ValueError:
+        url = ""
+    return {"id": "env", "name": "Environment", "url": url, "key": key, "site": os.environ.get("UNIFI_SITE", "").strip() or "default", "verify": flag("UNIFI_VERIFY_TLS"), "env": True} if url else None
+
+
+def unifi_sites():
+    env = unifi_env()
+    return [{**x, "env": False} for x in unifi_saved()["sites"]] + ([env] if env else [])
+
+
+def addr(host):
+    try:
+        return socket.gethostbyname(host)
+    except OSError:
+        return host
+
+
+def unreachable(url, e):  # says where Beacon looked and, for the usual mistakes, what to change
+    u = urllib.parse.urlparse(url)
+    host, port = u.hostname or "?", u.port or (443 if u.scheme == "https" else 80)
+    why, at = getattr(e, "reason", e), f"{host}:{port}"
+    if isinstance(why, ConnectionRefusedError):
+        return f"Connection refused at {at}. Use the port of your UniFi OS Server's local web UI (usually 11443)." + (" In Docker, localhost is Beacon's own container." if host in ("localhost", "127.0.0.1", "::1") else "")
+    if "WRONG_VERSION_NUMBER" in str(why):
+        return f"{at} answered in plain HTTP. Try http://{at}."
+    if isinstance(why, (TimeoutError, socket.timeout)):
+        return f"No answer from {at}. Check the address and that Beacon can reach it."
+    return f"Could not reach {at}: {str(why)[:150]}"
+
+
+class SameHostRedirects(urllib.request.HTTPRedirectHandler):  # a redirect to another host doesn't take an API key or access token along
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        r = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if r is not None and urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc:
+            for h in ("X-api-key", "Authorization"):
+                r.headers.pop(h, None)
+                r.unredirected_hdrs.pop(h, None)
+        return r
+
+
+def open_nocreds(req, ctx, timeout=10):  # urlopen, minus handing credentials to another host
+    return urllib.request.build_opener(SameHostRedirects, urllib.request.HTTPSHandler(context=ctx)).open(req, timeout=timeout)
+
+
+def unifi_get(c, base, path, params=None):
+    ctx = ssl.create_default_context()
+    if not c["verify"]:  # most controllers use a self-signed certificate
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    req = urllib.request.Request(base + path + ("?" + urllib.parse.urlencode(params) if params else ""), headers={"X-API-KEY": c["key"], "Accept": "application/json"})
+    try:
+        with open_nocreds(req, ctx) as f:
+            return json.load(f)
+    except urllib.error.HTTPError as e:
+        raise UnifiError("The controller refused the API key." if e.code in (401, 403) else f"The controller answered HTTP {e.code} for {path}.")
+    except ValueError:
+        raise UnifiError("The controller's reply was not JSON. Check UNIFI_URL.")
+    except OSError as e:
+        raise UnifiError(unreachable(req.full_url, e))
+
+
+def unifi_all(c, base, path, params=None):  # every page of a list
+    out = []
+    while True:
+        page = unifi_get(c, base, path, {**(params or {}), "offset": len(out), "limit": 200})
+        if not isinstance(page, dict):
+            raise UnifiError("The controller's reply wasn't what its API documents.")
+        out += page.get("data") or []
+        total = page.get("totalCount")
+        if not page.get("data") or len(out) >= (total if isinstance(total, int) else 0) or len(out) >= 20000:
+            return out
+
+
+def unifi_connect(c, cache=True):  # finds the API's base path and the site, then remembers them until the address or site changes -> (base, site id, version, kind)
+    key, hit = (c["url"], c["site"]), UF["conn"].get(c["id"])
+    if cache and hit and hit[0] == key:
+        return hit[1:]
+    path = urllib.parse.urlparse(c["url"]).path
+    errs = []
+    for base in [c["url"]] if "integration" in path else [c["url"] + "/proxy/network/integration", c["url"] + "/integration"]:  # UniFi OS consoles and standalone installs differ
+        try:
+            ver = unifi_get(c, base, "/v1/info").get("applicationVersion", "")
+            break
+        except UnifiError as e:
+            errs.append(e)
+    else:
+        raise next((e for e in errs if "HTTP 404" not in str(e)), errs[-1])
+    sites, want = unifi_all(c, base, "/v1/sites"), c["site"].lower()
+    site = next((x for x in sites if want in (x["id"].lower(), str(x.get("internalReference", "")).lower(), str(x.get("name", "")).lower())), None)
+    if not site:
+        raise UnifiError(f"Site '{c['site']}' was not found. The controller has: " + ", ".join(str(x.get("internalReference") or x.get("name")) for x in sites) + ".")
+    kind = "UniFi OS console" if "/proxy/network" in base else "Network application"  # inferred from which path answered; the API doesn't say
+    if cache:
+        UF["conn"][c["id"]] = (key, base, site["id"], ver, kind)
+    return base, site["id"], ver, kind
+
+
+def unifi_read(c, devs, ex):  # {device name: (controller's device record, its latest statistics or an error text, wireless client count or None)}
+    base, site, ver, kind = unifi_connect(c)
+    ctl = {x["ipAddress"]: x for x in unifi_all(c, base, f"/v1/sites/{site}/devices") if x.get("ipAddress")}
+    mine = {}
+    for d in devs:  # the controller's devices are matched to your list by IP address
+        ip = addr(d["host"])
+        if ip in ctl:
+            mine[d["name"]] = ctl[ip]
+
+    def stats(name):
+        try:
+            return unifi_get(c, base, f"/v1/sites/{site}/devices/{mine[name]['id']}/statistics/latest")
+        except UnifiError as e:
+            return str(e)
+    got, counts, warn = dict(zip(mine, ex.map(stats, mine))), {}, ""
+    ap = lambda x: "accessPoint" in x.get("features", [])
+    if any(ap(x) for x in mine.values()):  # one list of wireless clients, counted per access point
+        try:
+            for cl in unifi_all(c, base, f"/v1/sites/{site}/clients", {"filter": "type.eq('WIRELESS')"}):
+                counts[cl.get("uplinkDeviceId")] = counts.get(cl.get("uplinkDeviceId"), 0) + 1
+        except UnifiError as e:
+            warn = "Client counts are missing: " + str(e)
+    now = time.time()
+    UF["state"][c["id"]] = {"ok": True, "version": ver, "kind": kind, "devices": len(ctl), "matched": len(mine), "warn": warn, "last_ok": now, "ts": now}
+    return {n: (x, got[n], counts.get(x["id"], 0) if ap(x) and not warn else None) for n, x in mine.items()}
+
+
+def api_sample(x, st):
+    now = time.time()
+    if x.get("state") != "ONLINE":
+        return {"ts": now, "error": "The controller reports this device as " + str(x.get("state", "unknown")).replace("_", " ").lower() + "."}
+    if isinstance(st, str):
+        return {"ts": now, "error": "UniFi API: " + st}
+    up = st.get("uplink") if isinstance(st.get("uplink"), dict) else {}
+    def num(v, n=1):  # a number, or None for anything else
+        try:
+            return None if v is None or isinstance(v, bool) else round(float(v), n)
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return {"ts": now, "uptime": num(st.get("uptimeSec"), 0), "load": num(st.get("loadAverage1Min"), 2), "mem": num(st.get("memoryUtilizationPct")), "cpu": num(st.get("cpuUtilizationPct")),
+            "rx": num(up.get("rxRateBps") and num(up["rxRateBps"], 6) * RATE_MUL, 0), "tx": num(up.get("txRateBps") and num(up["txRateBps"], 6) * RATE_MUL, 0), "model": x.get("model"), "version": x.get("firmwareVersion")}
+
+
+def poll_unifi(devs, ex):  # saves a sample for every device a site knows about and returns the rest, which are polled over SSH
+    got, names, rest = {}, {}, devs
+    for c in unifi_sites():  # the first site that knows a device wins
+        try:
+            part = unifi_read(c, rest, ex)
+        except (UnifiError, KeyError, TypeError, AttributeError) as e:
+            msg = str(e) if isinstance(e, UnifiError) else "Unexpected reply from the controller."
+            UF["state"][c["id"]] = {**UF["state"].get(c["id"], {}), "ok": False, "error": msg, "ts": time.time()}
+            watch("unifi", c["name"], False, msg)
+            for d in rest:  # during an outage the devices it answered for last time show the problem; the others carry on over SSH
+                if API_NAMES.get(d["name"]) == c["id"]:
+                    names[d["name"]] = c["id"]
+                    save_sample(d["name"], {"ts": time.time(), "error": f"UniFi API ({c['name']}): {msg}"}, notify=False)
+            rest = [d for d in rest if d["name"] not in names]
+            continue
+        watch("unifi", c["name"], True)
+        got.update(part)
+        names.update({n: c["id"] for n in part})
+        rest = [d for d in rest if d["name"] not in part]
+    API_NAMES.clear()
+    API_NAMES.update(names)
+    for k in [k for k in UF["state"] if k not in {c["id"] for c in unifi_sites()}]:  # a removed site is forgotten
+        UF["state"].pop(k, None)
+        UF["conn"].pop(k, None)
+    notify_prune("unifi", {c["name"] for c in unifi_sites()})
+
+    def one(name):
+        try:
+            x, st, n = got[name]
+            r = api_sample(x, st)
+            if n is not None and "error" not in r:
+                r["clients"] = n
+            save_sample(name, r)
+        except Exception as e:  # one device's odd data doesn't stop the others
+            print(f"UniFi sample for {name} failed: {e!r}", flush=True)
+    list(ex.map(one, got))
+    return rest
+
+
+# ---- finding new devices: the sites' device lists are added to the device list by hand or on a schedule
+def ignore(host, on):  # hosts removed from the list by hand are skipped by the device check until they are added back
+    if not unifi_sites():
+        return
+    ip = addr(host)
+    with jlock:
+        j = unifi_raw()
+        ig = set(j.get("ignored") if isinstance(j.get("ignored"), list) else [])
+        if (ip in ig) != on:
+            ig.add(ip) if on else ig.discard(ip)
+            j["ignored"] = sorted(ig)
+            write_private(UNIF, j)
+
+
+def discover():  # adds devices the sites know about that aren't in the list yet -> ([{name, host, site} added], {site name: error})
+    found, errs = [], {}
+    for c in unifi_sites():
+        try:
+            base, site, ver, kind = unifi_connect(c)
+            found += [(c["name"], x) for x in unifi_all(c, base, f"/v1/sites/{site}/devices")]
+        except (UnifiError, KeyError, TypeError, AttributeError) as e:
+            errs[c["name"]] = str(e) if isinstance(e, UnifiError) else "Unexpected reply from the controller."
+    added = []
+    with jlock:
+        lst, skip = items("devices"), set(unifi_saved()["ignored"])
+        known, names = {addr(d["host"]) for d in lst}, {d["name"] for d in lst}
+        for site, x in found:
+            ip = x.get("ipAddress")
+            if not ip or ip in known or ip in skip or not HOST.match(ip):
+                continue
+            name = (str(x.get("name") or x.get("model") or ip).strip() or ip)[:60]
+            if name in names:  # a clash: tell them apart by address
+                name = f"{name[:50]} ({ip})"
+            lst.append({"name": name, "host": ip})
+            known.add(ip)
+            names.add(name)
+            added.append({"name": name, "host": ip, "site": site})
+        if added:
+            save_items("devices", lst)
+            wake.set()
+    return added, errs
+
+
+def run_discovery():  # one device check, remembered in the settings file; None when another is already running
+    if not dlock.acquire(False):
+        return None
+    try:
+        added, errs = discover()
+        with jlock:
+            j = unifi_raw()
+            j["discover"] = {**(j["discover"] if isinstance(j.get("discover"), dict) else {}), "last_run": time.time(), "last_added": [a["name"] for a in added], "last_errors": errs}
+            write_private(UNIF, j)
+        return added, errs
+    finally:
+        dlock.release()
+
+
+def slot(at, now, days=0):  # the daily time HH:MM (server time) on today's date, moved by days
+    h, m = map(int, at.split(":"))
+    t = time.localtime(now)
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday + days, h, m, 0, 0, 0, -1))
+
+
+def next_due(d, now):  # when the next automatic check is due (a time in the past means due now); None until the clock has started
+    last = d["last_run"]
+    if last is None:
+        return None
+    if d["mode"] == "hours":
+        return last + d["hours"] * 3600
+    today = slot(d["at"], now)
+    prev = today if today <= now else slot(d["at"], now, -1)  # the most recent scheduled time
+    if last < prev:
+        return prev  # missed (the container was down, say): due now
+    return slot(d["at"], now, 1) if today <= now else today
+
+
+def dtick(now):  # one look at the schedule
+    d = unifi_saved()["discover"]
+    if not (d["enabled"] and unifi_sites()):
+        return
+    if d["last_run"] is None:  # starts the clock: the first automatic check is the next scheduled time, not right away
+        with jlock:
+            j = unifi_raw()
+            j["discover"] = {**(j["discover"] if isinstance(j.get("discover"), dict) else {}), "last_run": now}
+            write_private(UNIF, j)
+    elif next_due(d, now) <= now:
+        run_discovery()
+
+
+def dloop():
+    while True:
+        time.sleep(30)
+        try:
+            dtick(time.time())
+        except Exception as e:
+            print("device check error:", e, flush=True)
 
 
 def loop():
@@ -267,13 +612,14 @@ def loop():
     while True:
         t0 = time.time()
         try:
-            c = cfg()
-            # Shared SSH login: config.json "ssh" block, overridden by SSH_* env vars; a device's own keys win.
-            shared = {**c.get("ssh", {}), **env_ssh()}
+            shared = {**cfg().get("ssh", {}), **env_ssh()}  # config.json "ssh" block, overridden by SSH_* env vars; a device's own keys win
             devs = [{**shared, **d} for d in devices()]
             with ThreadPoolExecutor(8) as ex:
+                if unifi_sites():
+                    devs = poll_unifi(devs, ex)
                 list(ex.map(poll, devs))
             prune()
+            notify_prune("device", {d["name"] for d in devices()})
         except Exception as e:
             print("poll error:", e, flush=True)
         wake.wait(max(1, interval() - (time.time() - t0)))
@@ -294,7 +640,7 @@ def minutes_arg():  # ?minutes= from the page, kept to something sensible
 
 @app.get("/api/data")
 def data():
-    mins, out = minutes_arg(), []
+    mins, out, names = minutes_arg(), [], {c["id"]: c["name"] for c in unifi_sites()}
     for d in devices():  # passwords never leave the server
         if mins > 1440:
             series = long_samples(d["name"], mins)
@@ -303,14 +649,14 @@ def data():
             series = [json.loads(r[0]) for r in rows]
             step = max(1, len(series) // 300)  # downsample, always keeping the newest sample
             series = series[::-1][::step][::-1]
-        out.append({"name": d["name"], "host": d["host"], "series": series})
-    return jsonify(interval=interval(), server_interval=conf()["server_interval"], version=VERSION, retention_days=retention(), devices=out)
+        out.append({"name": d["name"], "host": d["host"], "site": names.get(API_NAMES.get(d["name"])), "series": series})  # site: the one that answered for it last, none when it is polled over SSH
+    return jsonify(interval=interval(), server_interval=conf()["server_interval"], version=VERSION, retention_days=retention(), sites=list(names.values()) if len(names) > 1 else [], devices=out)
 
 
 @app.post("/api/settings")
 @locked
 def set_settings():
-    j, s = request.get_json(silent=True) or {}, conf()
+    j, s = jbody(), conf()
     try:
         for k in ("interval", "server_interval"):
             if k in j:
@@ -385,8 +731,8 @@ def users():
     return lst if isinstance(lst, list) else []
 
 
-def save_users(lst):
-    write_json(USERS_FILE, lst, indent=2)
+def save_users(lst):  # password hashes, and the links to single sign-on accounts: private to Beacon, like every file with a secret in it
+    write_private(USERS_FILE, lst, indent=2)
 
 
 def setup_users():
@@ -416,6 +762,16 @@ def needs_setup():
 
 EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,255}\.[^@\s]{2,}$")
 DUMMY = generate_password_hash("not-a-real-password")  # keeps timing similar when the name is unknown
+def tighten():  # the files that hold secrets are private to Beacon, including ones written by earlier versions, which left some readable by everyone
+    for n in ("users.json", "unifi.json", "notify.json", "sso.json", "secret.key"):
+        for p in (os.path.join(DATA, n), os.path.join(DATA, n + ".bak")):
+            try:
+                os.chmod(p, 0o600)
+            except OSError:
+                pass  # not there (yet)
+
+
+tighten()
 if AUTH_OFF:
     print("WARNING: sign-in disabled (UI_AUTH=off). Protect this app another way.", flush=True)
 else:
@@ -434,22 +790,22 @@ def who():
                 session.clear()
                 g.expired = True
                 return None
-            return {"name": n, "role": u["role"]}
+            return {"name": n, "role": u["role"], **({"sso": u["sso"].get("n", "")} if isinstance(u.get("sso"), dict) else {})}
         session.clear()
     if session.get("g") and conf()["guest"]:
         return {"name": "Guest", "role": "guest"}
     return None
 
 
-ADMIN_GET = ("/api/users", "/api/storage", "/api/hostkeys", "/api/security")  # reading these needs an admin
+ADMIN_GET = ("/api/users", "/api/storage", "/api/hostkeys", "/api/security", "/api/unifi", "/api/notify", "/api/sso")  # reading these needs an admin
 PASSIVE = {"/api/data", "/api/servers"}  # background polling: does not count as someone using the page
-OPEN = {("GET", "/vendor/chart.umd.min.js"), ("GET", "/"), ("GET", "/healthz"), ("GET", "/api/me"), ("GET", "/api/brand"), ("POST", "/api/login"), ("POST", "/api/setup")}
+OPEN = {("GET", "/vendor/chart.umd.min.js"), ("GET", "/"), ("GET", "/healthz"), ("GET", "/api/me"), ("GET", "/api/brand"), ("POST", "/api/login"), ("POST", "/api/setup"), ("GET", "/api/sso/providers")}
 
 
 @app.before_request
 def guard():
     m, p = ("GET" if request.method == "HEAD" else request.method), request.path
-    if (m, p) in OPEN:
+    if (m, p) in OPEN or (m == "GET" and SSO_PATH.match(p)):
         return None
     me = who()
     if not me:
@@ -466,9 +822,843 @@ def guard():
 def headers(r):
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Referrer-Policy"] = "same-origin"
-    r.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src * data:; frame-ancestors 'none'")
+    r.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src * data:; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
     r.headers.setdefault("Cache-Control", "no-store" if request.path.startswith("/api/") else "no-cache")
     return r
+
+
+@app.get("/api/unifi")
+def unifi_info():  # admin: each site's status, and the device-check schedule (API keys are never sent)
+    u, now, out = unifi_saved(), time.time(), []
+    for c in unifi_sites():
+        st = UF["state"].get(c["id"], {})
+        out.append({"id": c["id"], "name": c["name"], "url": c["url"], "site": c["site"], "verify": c["verify"], "env": c["env"], "key": True,
+                    "status": "waiting" if "ok" not in st else "connected" if st["ok"] else "error", "error": "" if st.get("ok", True) else st.get("error", ""), "warn": st.get("warn", ""),
+                    **{k: st.get(k) for k in ("kind", "version", "devices", "matched", "last_ok")}})
+    d = u["discover"]
+    return jsonify(sites=out, discover={**d, "next": next_due(d, now) if d["enabled"] and out else None}, ignored=len(u["ignored"]), now=now, server_time=time.strftime("%H:%M %Z"))
+
+
+@app.put("/api/unifi")
+@locked
+def set_unifi():  # replaces the list of sites and the schedule; a blank API key keeps the saved one
+    j, cur, raw = jbody(), unifi_saved(), unifi_raw()
+    old, rows, out, ids, names = {x["id"]: x for x in cur["sites"]}, j.get("sites", []), [], set(), {"environment"} if unifi_env() else set()
+    if not isinstance(rows, list) or len(rows) > 20:
+        return bad("Add up to 20 sites.")
+    for r in rows:
+        r = r if isinstance(r, dict) else {}
+        name = str(r.get("name", "")).strip()[:40]
+        if not name or name.lower() in names:
+            return bad("Give every site its own name." if name else "Give every site a name.")
+        names.add(name.lower())
+        try:
+            url = norm_url(r.get("url", ""))
+        except ValueError as e:
+            return bad(f"{name}: {e}")
+        rid = str(r.get("id") or "")
+        key = str(r.get("key") or "").strip() or old.get(rid, {}).get("key", "")
+        if not re.fullmatch(r"\S{1,200}", key):
+            return bad(f"Enter the API key for {name}.")
+        rid = rid if rid in old and rid not in ids else secrets.token_hex(4)
+        ids.add(rid)
+        out.append({"id": rid, "name": name, "url": url, "key": key, "site": str(r.get("site") or "default").strip()[:80] or "default", "verify": r.get("verify") is True})
+    d, new = j.get("discover") if isinstance(j.get("discover"), dict) else {}, dict(cur["discover"])
+    if "enabled" in d:
+        new["enabled"] = d["enabled"] is True
+    if d.get("mode") in ("daily", "hours"):
+        new["mode"] = d["mode"]
+    if "hours" in d:
+        try:
+            new["hours"] = int(d["hours"])
+        except (TypeError, ValueError):
+            new["hours"] = 0
+        if not 1 <= new["hours"] <= 168:
+            return bad("Check every 1 to 168 hours.")
+    if "at" in d:
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(d["at"])):
+            return bad("Enter the time as HH:MM.")
+        new["at"] = d["at"]
+    if any(new[k] != cur["discover"][k] for k in ("enabled", "mode", "hours", "at")):
+        new["last_run"] = None  # a changed schedule starts its clock again
+    raw["sites"] = out
+    raw["discover"] = {**(raw["discover"] if isinstance(raw.get("discover"), dict) else {}), **{k: new[k] for k in ("enabled", "mode", "hours", "at", "last_run")}}
+    write_private(UNIF, raw)
+    for k in [k for k in UF["conn"] if k not in ids | {"env"}]:
+        UF["conn"].pop(k, None)
+        UF["state"].pop(k, None)
+    wake.set()
+    return jsonify(ok=True)
+
+
+@app.post("/api/unifi/test")
+def test_unifi():  # tries one site's settings without saving anything
+    j = jbody()
+    try:
+        url = norm_url(j.get("url", ""))
+    except ValueError as e:
+        return bad(str(e))
+    key = str(j.get("key") or "").strip() or next((x["key"] for x in unifi_saved()["sites"] if x["id"] == j.get("id")), "")
+    if not key:
+        return bad("Enter the API key.")
+    c = {"id": "test", "name": "test", "url": url, "key": key, "site": str(j.get("site") or "").strip() or "default", "verify": j.get("verify") is True}
+    try:
+        base, site, ver, kind = unifi_connect(c, cache=False)
+        n = len(unifi_all(c, base, f"/v1/sites/{site}/devices"))
+    except (UnifiError, KeyError, TypeError, AttributeError) as e:
+        return jsonify(ok=False, error=str(e) if isinstance(e, UnifiError) else "Unexpected reply from the controller.")
+    return jsonify(ok=True, version=ver, kind=kind, devices=n)
+
+
+@app.post("/api/unifi/discover")
+def unifi_discover():  # look for new devices once, now
+    if not unifi_sites():
+        return bad("Set up a site first.")
+    r = run_discovery()
+    if r is None:
+        return bad("A device check is already running.", 409)
+    return jsonify(added=r[0], errors=r[1])
+
+
+@app.post("/api/unifi/forget")
+@locked
+def unifi_forget():  # devices removed by hand can be found again
+    j = unifi_raw()
+    j["ignored"] = []
+    write_private(UNIF, j)
+    return jsonify(ok=True)
+
+
+# ---- Notifications: a message to webhooks and/or email (through your own mail server) when something stops answering and when it comes back.
+# Set up in Settings > Notifications (notify.json, 0600: webhook addresses and mail passwords never leave the server).
+NOTIFY = os.path.join(DATA, "notify.json")
+NEVENTS = ("device", "server", "unifi")  # network devices, servers and VMs, UniFi controllers
+NFORMATS = ("generic", "discord", "slack", "ntfy")
+NBLANK = {"webhook": {"url": "", "format": "generic", "verify": True},
+          "email": {"host": "", "port": 587, "security": "starttls", "user": "", "password": "", "verify": True, "sender": "", "to": ""}}  # what a new destination starts from
+NW = {}  # (kind, name) -> {"fails": checks failed in a row, "first": when the run began, "sent": whether it was reported}
+NQ = queue.Queue()  # messages waiting to go out, so a slow mail server never holds up the checks
+NLAST = {}  # destination id -> how its last message went
+BATCH_WAIT = 15  # with batching on, seconds a message is held so that others arriving with it can be combined
+nlock = threading.Lock()
+ADDR = re.compile(r"[^@\s,;<>]+@[^@\s,;<>]+")
+
+
+def notify_tidy(d):  # one saved destination, tidied so a hand-edited file can't break anything
+    t = d.get("type") if d.get("type") in NBLANK else "webhook"
+    b = {"id": str(d.get("id") or "")[:20], "type": t, "name": str(d.get("name") or "")[:40], "enabled": d.get("enabled") is True, "verify": d.get("verify") is not False}
+    if t == "webhook":
+        return {**b, "url": str(d.get("url") or ""), "format": d.get("format") if d.get("format") in NFORMATS else "generic"}
+    return {**b, "host": str(d.get("host") or ""), "port": whole(d.get("port", 587), 587, 1, 65535), "security": d.get("security") if d.get("security") in ("none", "starttls", "ssl") else "starttls",
+            "user": str(d.get("user") or ""), "password": str(d.get("password") or ""), "sender": str(d.get("sender") or ""), "to": str(d.get("to") or "")}
+
+
+def notify_saved():
+    j = read_json(NOTIFY, {})
+    j = j if isinstance(j, dict) else {}
+    ev, rows = j.get("events") if isinstance(j.get("events"), dict) else {}, j.get("destinations")
+    if not isinstance(rows, list):  # the first version kept one webhook and one email
+        rows = [{**j[k], "type": k, "id": k, "name": k.capitalize()} for k in ("webhook", "email") if isinstance(j.get(k), dict)]
+    batch = whole(j.get("batch", 0), 0, 0, 50)
+    return {"events": {k: ev.get(k, True) is not False for k in NEVENTS}, "after": whole(j.get("after", 3), 3, 1, 20), "batch": batch if batch >= 2 else 0,
+            "destinations": [notify_tidy(d) for d in rows if isinstance(d, dict) and d.get("id")]}
+
+
+def span(s):  # "5 min", "2 h", "3 days"
+    return f"{int(s)} s" if s < 90 else f"{round(s / 60)} min" if s < 5400 else f"{round(s / 3600)} h" if s < 129600 else f"{round(s / 86400)} days"
+
+
+def notify_msg(kind, name, state, since, fails, why, now):
+    noun, host = {"device": "Device", "server": "Server", "unifi": "UniFi controller"}[kind], ""
+    if kind != "unifi":
+        e = next((x for x in items("devices" if kind == "device" else "servers") if x.get("name") == name), {})
+        host, noun = str(e.get("host", "")), "VM" if e.get("type") == "vm" else noun
+    one = lambda t: re.sub(r"\s+", " ", str(t)).strip()  # one line, so a name can't break a header
+    name, host, why = one(name), one(host), one(why)
+    who, when = f"{name} ({host})" if host else name, time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(since))
+    if state == "down":
+        title = f"{name} is " + ("unreachable" if kind == "unifi" else "offline")
+        text, line = f"{noun} {who} has failed {fails} check{'' if fails == 1 else 's'} in a row, since {when}." + (f" {why}" if why else ""), f"{noun} {who}" + (f": {why}" if why else "")
+    else:
+        title = f"{name} is " + ("reachable again" if kind == "unifi" else "back online")
+        text, why = f"{noun} {who} is answering again after {span(now - since)} (down since {when}).", ""
+        line = f"{noun} {who} (down for {span(now - since)})"
+    return {"event": f"{kind}_{state}", "state": state, "kind": kind, "name": name, "host": host, "reason": why, "since": since, "ts": now, "title": f"{brand()['name']}: {title}", "text": text, "line": line}
+
+
+def notify_digest(ms):  # several messages as one
+    down, up = [x for x in ms if x["state"] == "down"], [x for x in ms if x["state"] == "up"]
+    parts = [(f"{len(down)} offline", "Offline", down), (f"{len(up)} back online", "Back online", up)]
+    return {"event": "digest", "state": "down" if down else "up", "kind": "multiple", "name": "", "host": "", "reason": "", "since": min(x["since"] for x in ms), "ts": time.time(),
+            "title": f"{brand()['name']}: " + ", ".join(t for t, _, g in parts if g),
+            "text": "\n\n".join(f"{h} ({len(g)}):\n" + "\n".join("- " + x["line"] for x in g) for _, h, g in parts if g),
+            "items": [{**{k: x[k] for k in ("event", "state", "kind", "name", "host", "reason", "since")}, "time": x["ts"]} for x in ms]}
+
+
+def watch(kind, name, ok, why=""):  # every check's result comes through here: after `after` failures in a row it is reported, and again when it answers
+    try:
+        now = time.time()
+        with nlock:
+            w = NW.setdefault((kind, name), {"fails": 0, "first": None, "sent": False})
+            if ok:
+                first, sent, w["fails"], w["first"], w["sent"] = w["first"], w["sent"], 0, None, False
+                if not sent:
+                    return
+                state, fails = "up", 0
+            else:
+                w["fails"] += 1
+                w["first"] = w["first"] or now
+                if w["sent"] is not False:  # already reported (True), or muted because that kind was switched off (None): then its recovery isn't reported either
+                    return
+                c = notify_saved()
+                if w["fails"] < c["after"]:
+                    return
+                w["sent"], first, state, fails = True if c["events"].get(kind) else None, w["first"], "down", w["fails"]
+                if not w["sent"]:
+                    return
+        NQ.put(notify_msg(kind, name, state, first, fails, why, now))
+    except Exception as e:
+        print("notification error:", e, flush=True)
+
+
+def notify_prune(kind, keep):  # a removed device, server or site is forgotten
+    with nlock:
+        for k in [k for k in NW if k[0] == kind and k[1] not in keep]:
+            del NW[k]
+
+
+def mime_header(t):  # ntfy reads non-ASCII header text in this form
+    return t if t.isascii() else "=?UTF-8?B?" + base64.b64encode(t.encode()).decode() + "?="
+
+
+def tls_context(verify):
+    ctx = ssl.create_default_context()
+    if not verify:
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    return ctx
+
+
+def post_webhook(w, m):
+    h, f, down = {"User-Agent": f"Beacon/{VERSION}"}, w["format"], m["state"] == "down"
+    if f == "ntfy":  # plain text, with the title and a priority in headers
+        body = m["text"].encode()
+        h.update({"Content-Type": "text/plain; charset=utf-8", "Title": mime_header(m["title"]), "Priority": "high" if down else "default", "Tags": "rotating_light" if down else "white_check_mark"})
+    else:
+        obj = {"discord": {"content": f"**{m['title']}**\n{m['text']}"[:2000]}, "slack": {"text": f"*{m['title']}*\n{m['text']}"}}.get(f) or {
+            "source": "beacon", "version": VERSION, "event": m["event"], "state": m["state"], "kind": m["kind"], "name": m["name"], "host": m["host"], "reason": m["reason"], "since": m["since"], "time": m["ts"], "title": m["title"], "message": m["text"],
+            **({"items": m["items"]} if "items" in m else {})}
+        body, h["Content-Type"] = json.dumps(obj).encode(), "application/json"
+    with urllib.request.urlopen(urllib.request.Request(w["url"], data=body, headers=h, method="POST"), timeout=10, context=tls_context(w["verify"])) as r:
+        r.read(1000)
+
+
+def send_mail(c, m):
+    msg = EmailMessage()
+    msg["Subject"], msg["From"], msg["To"], msg["Date"], msg["Message-ID"] = m["title"], c["sender"], c["to"], formatdate(localtime=True), make_msgid()
+    msg.set_content(m["text"] + f"\n\nSent by {brand()['name']}.")
+    ctx = tls_context(c["verify"])
+    with (smtplib.SMTP_SSL(c["host"], c["port"], timeout=15, context=ctx) if c["security"] == "ssl" else smtplib.SMTP(c["host"], c["port"], timeout=15)) as s:
+        if c["security"] == "starttls":
+            s.starttls(context=ctx)
+        if c["user"]:
+            s.login(c["user"], c["password"])
+        s.send_message(msg)
+
+
+def notify_error(e):  # a short reason a message didn't go out; never the webhook address or the password
+    if isinstance(e, urllib.error.HTTPError):
+        return f"The webhook answered with an error ({e.code} {e.reason})."
+    if isinstance(e, urllib.error.URLError) and isinstance(e.reason, Exception):
+        e = e.reason
+    if isinstance(e, smtplib.SMTPAuthenticationError):
+        return "The mail server refused the user name or password."
+    if isinstance(e, smtplib.SMTPRecipientsRefused):
+        return "The mail server refused the To address."
+    if isinstance(e, smtplib.SMTPSenderRefused):
+        return "The mail server refused the From address."
+    if isinstance(e, ssl.SSLError):
+        return f"The secure connection failed ({str(getattr(e, 'reason', None) or e)[:80]}). Check the Security setting and port, or untick Check the certificate."
+    if isinstance(e, smtplib.SMTPException):
+        return "The mail server said: " + str(e)[:150]
+    if isinstance(e, TimeoutError):
+        return "It took too long to answer."
+    if isinstance(e, OSError):
+        return "Couldn't connect: " + str(e.strerror or e)[:100]
+    return "Unexpected error: " + type(e).__name__
+
+
+def notify_worker():
+    while True:
+        msgs = [NQ.get()]
+        try:
+            if notify_saved()["batch"]:  # hold on a moment, so that messages arriving together can go out as one
+                time.sleep(BATCH_WAIT)
+                while not NQ.empty():
+                    msgs.append(NQ.get_nowait())
+            c = notify_saved()
+            msgs = [x for x in msgs if c["events"].get(x["kind"])]
+            for group in [msgs] if c["batch"] and len(msgs) >= c["batch"] else [[x] for x in msgs]:
+                m = group[0] if len(group) == 1 else notify_digest(group)
+                for d in c["destinations"]:
+                    if d["enabled"]:
+                        try:
+                            (post_webhook if d["type"] == "webhook" else send_mail)(d, m)
+                            NLAST[d["id"]] = {"ts": time.time(), "ok": True, "error": ""}
+                        except Exception as e:
+                            NLAST[d["id"]] = {"ts": time.time(), "ok": False, "error": notify_error(e)}
+                            print(f"notification to {d['name']} failed: {NLAST[d['id']]['error']}", flush=True)
+        except Exception as e:
+            print("notification error:", e, flush=True)
+
+
+def notify_dest(j, cur, test=False):  # one destination's settings as the page sends them, checked; a blank secret keeps the saved one -> (settings, error)
+    t, on = j["type"], j.get("enabled") is True
+    need, ver = test or on, j.get("verify") is not False
+    if t == "webhook":
+        url = (j["url"].strip() if isinstance(j.get("url"), str) else "") or cur["url"]
+        try:
+            p = urllib.parse.urlsplit(url)
+            good = p.scheme in ("http", "https") and bool(p.hostname) and len(url) <= 500
+        except ValueError:
+            good = False
+        if (url and not good) or (need and not url):
+            return None, "Enter the webhook address, starting with http:// or https://."
+        return {"enabled": on, "verify": ver, "url": url, "format": j.get("format") if j.get("format") in NFORMATS else "generic"}, None
+    host, sec = str(j.get("host") or "").strip(), j.get("security") if j.get("security") in ("none", "starttls", "ssl") else "starttls"
+    try:
+        port = int(j["port"]) if str(j.get("port", "")).strip() else 587
+    except (TypeError, ValueError):
+        port = 0
+    user = str(j.get("user") or "").strip()[:200]
+    pw = ((j["password"] if isinstance(j.get("password"), str) else "") or cur["password"])[:200] if user else ""
+    sender, to = str(j.get("sender") or "").strip(), [x for x in re.split(r"[,;\s]+", str(j.get("to") or "")) if x]
+    if host and not HOST.match(host):
+        return None, "That doesn't look like a mail server name or address."
+    if not 1 <= port <= 65535:
+        return None, "Enter a port from 1 to 65535."
+    if sender and not ADDR.fullmatch(sender):
+        return None, "Enter the From address as name@example.com."
+    if len(to) > 10 or not all(ADDR.fullmatch(x) for x in to):
+        return None, "Check the To addresses: up to 10, separated by commas."
+    if need and not (host and sender and to):
+        return None, "Fill in the server, the From address and at least one To address."
+    if need and user and not pw:
+        return None, "Enter the password for that user name."
+    return {"enabled": on, "verify": ver, "host": host, "port": port, "security": sec, "user": user, "password": pw, "sender": sender, "to": ", ".join(to)}, None
+
+
+def notify_pub(d):  # a destination as the page sees it: no webhook address, no password
+    b = {k: d[k] for k in ("id", "type", "name", "enabled", "verify")}
+    if d["type"] == "webhook":
+        try:
+            hint = urllib.parse.urlsplit(d["url"]).hostname or ""
+        except ValueError:
+            hint = ""
+        return {**b, "format": d["format"], "set": bool(d["url"]), "hint": hint}
+    return {**b, **{k: d[k] for k in ("host", "port", "security", "user", "sender", "to")}, "password": bool(d["password"])}
+
+
+@app.get("/api/notify")
+def notify_info():  # admin: what is sent and where
+    c = notify_saved()
+    return jsonify(events=c["events"], after=c["after"], batch=c["batch"], batch_wait=BATCH_WAIT, now=time.time(), last=NLAST, destinations=[notify_pub(d) for d in c["destinations"]])
+
+
+@app.put("/api/notify")
+@locked
+def set_notify():  # events, the number of failed checks and batching, and/or the whole list of destinations; anything left out stays as it is
+    j, cur = jbody(), notify_saved()
+    ev = j.get("events") if isinstance(j.get("events"), dict) else {}
+    new = {"events": {k: ev[k] is True if k in ev else cur["events"][k] for k in NEVENTS}, "after": cur["after"], "batch": cur["batch"], "destinations": cur["destinations"]}
+    for k, lo, hi, msg in (("after", 1, 20, "Wait for 1 to 20 failed checks before sending."), ("batch", 2, 50, "Combine from 2 to 50 messages, or switch it off.")):
+        if k in j:
+            try:
+                new[k] = int(j[k])
+            except (TypeError, ValueError):
+                new[k] = -1
+            if not lo <= new[k] <= hi and not (k == "batch" and new[k] == 0):
+                return bad(msg)
+    if "destinations" in j:
+        rows, old, out, ids, names = j["destinations"], {d["id"]: d for d in cur["destinations"]}, [], set(), set()
+        if not isinstance(rows, list) or len(rows) > 20:
+            return bad("Add up to 20 destinations.")
+        for r in rows:
+            r = r if isinstance(r, dict) else {}
+            name = str(r.get("name", "")).strip()[:40]
+            if not name or name.lower() in names:
+                return bad("Give every destination its own name." if name else "Give every destination a name.")
+            names.add(name.lower())
+            t, rid = r.get("type"), str(r.get("id") or "")
+            if t not in NBLANK:
+                return bad(f"{name}: unknown kind of destination.")
+            was = old.get(rid) if old.get(rid, {}).get("type") == t else None
+            d, err = notify_dest({**r, "type": t}, was or NBLANK[t])
+            if err:
+                return bad(f"{name}: {err}")
+            rid = rid if was and rid not in ids else secrets.token_hex(4)
+            ids.add(rid)
+            out.append({"id": rid, "name": name, "type": t, **d})
+        new["destinations"] = out
+        for k in [k for k in NLAST if k not in ids]:
+            del NLAST[k]
+    write_private(NOTIFY, new)
+    return notify_info()
+
+
+@app.post("/api/notify/test")
+def test_notify():  # sends one message using one destination's settings as they are on the page, saving nothing
+    j = jbody()
+    t = j.get("type")
+    if t not in NBLANK:
+        return bad("Unknown kind of destination.")
+    was = next((d for d in notify_saved()["destinations"] if d["id"] == j.get("id") and d["type"] == t), None)
+    d, err = notify_dest(j, was or NBLANK[t], test=True)
+    if err:
+        return jsonify(ok=False, error=err)
+    m = {"event": "test", "state": "test", "kind": "test", "name": brand()["name"], "host": "", "reason": "", "since": None, "ts": time.time(), "line": "",
+         "title": f"{brand()['name']}: test message", "text": "If you can read this, notifications from Beacon will reach you here."}
+    try:
+        (post_webhook if t == "webhook" else send_mail)(d, m)
+    except Exception as e:
+        return jsonify(ok=False, error=notify_error(e))
+    return jsonify(ok=True)
+
+
+# ---- Single sign-on (OpenID Connect): "Sign in with Microsoft / Okta / Keycloak / Authentik / ..." on the sign-in screen.
+# Set up in Settings > Single sign-on (sso.json, 0600). The authorization code flow with PKCE; the ID token's signature, issuer, audience, expiry and nonce are all checked.
+# A signed-in person gets their own Beacon account, kept apart from the password accounts: it is never matched to one by name or email (an email claim can be changed or unverified), and has no password.
+SSO_FILE = os.path.join(DATA, "sso.json")
+SSO_TYPES = ("microsoft", "okta", "keycloak", "authentik", "oidc")
+MS_HOST, MS_GRAPH = "https://login.microsoftonline.com", "https://graph.microsoft.com/v1.0"
+SSO_ALGS = ("RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "HS256", "HS384", "HS512")  # HS*: signed with the client secret, as Authentik does without a signing key
+SSO_DOCS, SSO_KEYS, SSO_LAST, SSO_BAD = {}, {}, {}, {}  # the provider's configuration and signing keys (cached), how each provider's last sign-in went, and providers that couldn't be reached (not asked again for 20 seconds)
+SSO_ID = re.compile(r"^[0-9a-f]{8}$")
+SSO_PATH = re.compile(r"^/api/sso/[0-9a-f]{8}/(login|callback)$")
+SSO_CLAIM = re.compile(r"^[A-Za-z0-9_.:/\-]{1,100}$")
+TENANT = re.compile(r"^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+)$")  # a tenant ID, or a domain such as contoso.onmicrosoft.com
+
+
+class SsoError(Exception):  # a reason that can be shown to the person signing in
+    pass
+
+
+def sso_list(v):  # "a, b" or ["a", "b"] -> ["a", "b"]
+    parts = re.split(r"[,\n]", v) if isinstance(v, str) else v if isinstance(v, list) else []
+    return [str(x).strip()[:200] for x in parts if str(x).strip()][:50]
+
+
+def sso_tidy(d):  # one saved provider, tidied so a hand-edited file can't break anything
+    t = d.get("type") if d.get("type") in SSO_TYPES else "oidc"
+    claim = d["claim"] if isinstance(d.get("claim"), str) and SSO_CLAIM.match(d["claim"]) else "roles" if t == "microsoft" else "groups"
+    return {"id": str(d.get("id") or "")[:8], "type": t, "name": str(d.get("name") or "")[:40], "enabled": d.get("enabled") is True, "tenant": str(d.get("tenant") or ""), "issuer": str(d.get("issuer") or ""),
+            "client_id": str(d.get("client_id") or ""), "client_secret": str(d.get("client_secret") or ""), "verify": t == "microsoft" or d.get("verify") is not False, "scopes": str(d.get("scopes") or "")[:200],
+            "claim": claim, "allow": sso_list(d.get("allow")), "admins": sso_list(d.get("admins")), "role": d.get("role") if d.get("role") in ("viewer", "user") else "viewer", "domains": sso_list(d.get("domains"))}
+
+
+def sso_saved():
+    j = read_json(SSO_FILE, {})
+    j = j if isinstance(j, dict) else {}
+    rows = j.get("providers") if isinstance(j.get("providers"), list) else []
+    return {"public_url": str(j.get("public_url") or ""), "providers": [sso_tidy(d) for d in rows if isinstance(d, dict) and SSO_ID.match(str(d.get("id") or ""))]}
+
+
+def sso_issuer(p):
+    return f"{MS_HOST}/{p['tenant']}/v2.0" if p["type"] == "microsoft" else p["issuer"]  # always the v2.0 endpoint for Microsoft: v1.0 tokens look different
+
+
+def sso_base(c):  # Beacon's public address: what is set, else the address this request came to
+    return c["public_url"] or request.host_url.rstrip("/")
+
+
+def sso_redirect(c, pid):
+    return f"{sso_base(c)}/api/sso/{pid}/callback"
+
+
+def sso_check(j, cur, test=False):  # one provider as the page sends it, checked; a blank client secret keeps the saved one -> (settings, error)
+    t, on = j["type"], j.get("enabled") is True
+    need = test or on
+    secret = (j["client_secret"] if isinstance(j.get("client_secret"), str) else "") or cur["client_secret"]
+    tenant, issuer, client_id = (str(j.get(k) or "").strip() for k in ("tenant", "issuer", "client_id"))
+    claim, scopes = str(j.get("claim") or "").strip(), str(j.get("scopes") or "").strip()
+    if t == "microsoft":
+        if tenant.lower() in ("common", "organizations", "consumers") or (tenant and not TENANT.match(tenant)) or (need and not tenant):
+            return None, "Enter your Microsoft tenant ID or domain (such as contoso.onmicrosoft.com). Common, organizations and consumers aren't supported, because they would let in people from any organization."
+        issuer = ""
+    else:
+        try:
+            p = urllib.parse.urlsplit(issuer)
+            good = p.scheme in ("http", "https") and bool(p.hostname) and not p.query and not p.fragment and len(issuer) <= 300
+        except ValueError:
+            good = False
+        if (issuer and not good) or (need and not issuer):
+            return None, "Enter the issuer URL, starting with https://."
+        tenant = ""
+    if need and not client_id:
+        return None, "Enter the client ID."
+    if claim and not SSO_CLAIM.match(claim):
+        return None, "The role claim can only contain letters, numbers and . _ : / -"
+    if not re.fullmatch(r"[\w:./\- ]{0,200}", scopes):
+        return None, "Extra scopes are separated by spaces."
+    domains = [x.lstrip("@") for x in sso_list(j.get("domains"))]
+    if not all(re.fullmatch(r"[A-Za-z0-9.-]+", x) for x in domains):
+        return None, "Email domains are separated by commas, such as example.com, example.org."
+    d = sso_tidy({**j, "type": t, "enabled": on, "tenant": tenant, "issuer": issuer, "client_id": client_id, "client_secret": secret, "claim": claim, "scopes": scopes, "domains": domains})
+    return d, None
+
+
+def sso_neterr(e):
+    if isinstance(e, ssl.SSLError):
+        return f"The secure connection failed ({str(getattr(e, 'reason', None) or e)[:80]}). If the provider uses a private certificate, untick Check the certificate."
+    if isinstance(e, urllib.error.URLError) and isinstance(e.reason, Exception):
+        return sso_neterr(e.reason)
+    if isinstance(e, TimeoutError):
+        return "The provider took too long to answer."
+    return "Couldn't connect to the provider: " + str(getattr(e, "strerror", None) or e)[:100]
+
+
+def sso_call(url, verify, form=None, body=None, headers=None):  # one request to the provider -> its JSON answer; a refusal becomes the provider's own explanation
+    h = {"User-Agent": f"Beacon/{VERSION}", "Accept": "application/json", **(headers or {})}
+    data = None
+    if form is not None:
+        data, h["Content-Type"] = urllib.parse.urlencode(form).encode(), "application/x-www-form-urlencoded"
+    elif body is not None:
+        data, h["Content-Type"] = json.dumps(body).encode(), "application/json"
+    try:
+        with open_nocreds(urllib.request.Request(url, data=data, headers=h), tls_context(verify)) as r:
+            raw = r.read(2_000_000)
+    except urllib.error.HTTPError as e:
+        try:
+            j = json.loads(e.read(100_000))
+        except ValueError:
+            j = {}
+        err = j.get("error") if isinstance(j, dict) else ""
+        why = str((j.get("error_description") if isinstance(j, dict) else "") or (err.get("message") if isinstance(err, dict) else err) or "")  # Microsoft Graph nests its message
+        raise SsoError((why.splitlines() or [""])[0][:200] or f"The provider answered {e.code} {e.reason}.")
+    except OSError as e:
+        raise SsoError(sso_neterr(e))
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise SsoError("The provider didn't answer with JSON.")
+
+
+def sso_doc(p, fresh=False):  # the provider's OpenID configuration, kept for an hour
+    iss, now = sso_issuer(p), time.time()
+    key = (p["id"], iss)
+    if not fresh and key in SSO_DOCS and now - SSO_DOCS[key][0] < 3600:
+        return SSO_DOCS[key][1]
+    if not fresh and key in SSO_BAD and now - SSO_BAD[key][0] < 20:  # anyone can start a sign-in, so a provider that is down is not asked again at once (each try can hold a worker for 10 seconds)
+        raise SsoError(SSO_BAD[key][1])
+    try:
+        doc = sso_discover(p, iss, fresh)
+    except SsoError as e:
+        if not fresh:
+            SSO_BAD[key] = (now, str(e))
+        raise
+    if not fresh:
+        SSO_DOCS[key] = (now, doc)
+    return doc
+
+
+def sso_discover(p, iss, fresh):
+    try:
+        doc = sso_call(iss.rstrip("/") + "/.well-known/openid-configuration", p["verify"])
+    except SsoError as e:
+        raise SsoError(f"Couldn't read the provider's configuration: {e} Check the {'tenant' if p['type'] == 'microsoft' else 'issuer URL'}.")
+    if not isinstance(doc, dict) or not all(isinstance(doc.get(k), str) and doc[k].startswith("http") for k in ("issuer", "authorization_endpoint", "token_endpoint", "jwks_uri")):
+        raise SsoError("That address didn't return an OpenID Connect configuration. Check the issuer URL.")
+    if p["type"] == "microsoft":  # asked for by tenant name or ID, Microsoft names the tenant by its ID in the issuer
+        good = re.fullmatch(re.escape(MS_HOST) + r"/[0-9a-fA-F-]{36}/v2\.0", doc["issuer"]) is not None
+    else:
+        good = doc["issuer"].rstrip("/") == iss.rstrip("/")
+    if not good:
+        raise SsoError(f"The provider names its issuer as {doc['issuer'][:100]}, which isn't the address entered here.")
+    return doc
+
+
+def sso_jwk(keys, kid):
+    ks = [k for k in keys if isinstance(k, dict) and k.get("use", "sig") == "sig" and k.get("kty") in ("RSA", "EC")]
+    if kid:
+        ks = [k for k in ks if k.get("kid") == kid]
+    return ks[0] if ks and (kid or len(ks) == 1) else None
+
+
+def sso_key(p, doc, kid):  # the signing key for a token, fetched again (at most every 30 seconds) when it isn't known: providers rotate them
+    uri, now = doc["jwks_uri"], time.time()
+    stamp, keys = SSO_KEYS.get(uri, (0, []))
+    jwk = sso_jwk(keys, kid) if now - stamp < 3600 else None
+    if not jwk and now - stamp > 30:
+        j = sso_call(uri, p["verify"])
+        keys = j.get("keys") if isinstance(j, dict) and isinstance(j.get("keys"), list) else []
+        SSO_KEYS[uri] = (now, keys)
+        jwk = sso_jwk(keys, kid)
+    if not jwk:
+        raise SsoError("The provider's signing key for this sign-in wasn't found.")
+    try:
+        return jwt.PyJWK(jwk).key
+    except Exception:
+        raise SsoError("The provider's signing key couldn't be read.")
+
+
+def sso_verify(p, doc, token, nonce):  # the ID token's signature, issuer, audience, expiry and nonce -> its claims
+    try:
+        alg = jwt.get_unverified_header(token).get("alg")
+        kid = jwt.get_unverified_header(token).get("kid")
+    except jwt.PyJWTError:
+        raise SsoError("The provider's ID token couldn't be read.")
+    if alg not in SSO_ALGS:
+        raise SsoError(f"The ID token is signed with {str(alg)[:20]}, which Beacon doesn't accept.")
+    if alg.startswith("HS"):  # only ever checked against the client secret, never against a published key
+        if not p["client_secret"]:
+            raise SsoError("The ID token is signed with the client secret, but none is set here.")
+        key = p["client_secret"]
+    else:
+        key = sso_key(p, doc, kid)
+    try:
+        claims = jwt.decode(token, key, algorithms=[alg], audience=p["client_id"], issuer=doc["issuer"], leeway=60, options={"require": ["exp", "iss", "aud", "sub"]})
+    except jwt.ExpiredSignatureError:
+        raise SsoError("The ID token has already expired. Check that this server's clock is right.")
+    except jwt.ImmatureSignatureError:
+        raise SsoError("The ID token isn't valid yet. Check that this server's clock is right.")
+    except jwt.InvalidAudienceError:
+        raise SsoError("The ID token was issued for a different client ID.")
+    except jwt.InvalidIssuerError:
+        raise SsoError("The ID token came from a different issuer than expected.")
+    except jwt.InvalidSignatureError:
+        raise SsoError("The ID token's signature didn't check out.")
+    except jwt.PyJWTError:
+        raise SsoError("The ID token didn't check out.")
+    aud = claims.get("aud")
+    if not isinstance(claims.get("sub"), str) or (isinstance(aud, list) and len(aud) > 1 and claims.get("azp") != p["client_id"]):
+        raise SsoError("The ID token didn't check out.")
+    if not isinstance(claims.get("nonce"), str) or not secrets.compare_digest(claims["nonce"].encode(), nonce.encode()):
+        raise SsoError("That sign-in didn't match the one that was started. Please try again.")
+    return claims
+
+
+def claim_values(claims, path):  # a claim as a list of strings: "roles", or a nested one such as "realm_access.roles"
+    v = claims.get(path) if path in claims else None
+    if v is None:
+        v = claims
+        for k in path.split("."):
+            v = v.get(k) if isinstance(v, dict) else None
+    return [str(x) for x in v] if isinstance(v, list) else [str(v)] if isinstance(v, (str, int)) and not isinstance(v, bool) and str(v) else []
+
+
+def sso_role(p, vals):  # admin if one of the admin values is there; otherwise the default role, unless "allowed" is set and nothing in it is -> None
+    low = {x.lower() for x in vals}
+    if any(a.lower() in low for a in p["admins"]):
+        return "admin"
+    if p["allow"] and not any(a.lower() in low for a in p["allow"]):
+        return None
+    return p["role"]
+
+
+def sso_scope(p):
+    s = ["openid", "profile", "email"] + (["User.Read"] if p["type"] == "microsoft" and p["claim"] == "groups" else []) + p["scopes"].split()  # User.Read lets Beacon ask Microsoft Graph for the groups when there are too many for the token
+    return " ".join(dict.fromkeys(s))
+
+
+@locked
+def sso_user(p, sub, role, email, display):  # find or create this person's account, bring its role up to date, and sign them in
+    lst = users()
+    u = next((x for x in lst if isinstance(x.get("sso"), dict) and x["sso"].get("p") == p["id"] and x["sso"].get("s") == sub), None)
+    if u is None:
+        display = "".join(ch for ch in display if ch.isspace() or unicodedata.category(ch) not in ("Cc", "Cf"))  # nothing invisible, and nothing that reverses the direction of the text after it
+        taken, base, n = {x["name"].lower() for x in lst} | {"guest", USER.lower()}, (re.sub(r"\s+", " ", display).strip()[:36] or "SSO user"), 1
+        name = base
+        while name.lower() in taken:
+            n += 1
+            name = f"{base} {n}"
+        u = {"name": name, "hash": "!" + secrets.token_hex(16), "role": role, "email": email, "sso": {"p": p["id"], "s": sub, "n": p["name"]}}  # the hash can never match a password; it also ties the session to this account
+        lst.append(u)
+    else:
+        u["role"], u["sso"]["n"] = role, p["name"]
+        if email:
+            u["email"] = email
+    save_users(lst)
+    session.clear()
+    session["u"], session["h"], session.permanent = u["name"], u["hash"][-12:], False
+    session["t"], session["r"] = int(time.time()), 0
+    return u
+
+
+def sso_signin(p, doc, claims, access):
+    c = claims
+    want = p["allow"] or p["admins"]
+    if (want and not claim_values(c, p["claim"])) or not any(isinstance(c.get(k), str) for k in ("email", "preferred_username", "name")):  # something the ID token lacks may be in userinfo
+        if access and isinstance(doc.get("userinfo_endpoint"), str):
+            try:
+                info = sso_call(doc["userinfo_endpoint"], p["verify"], headers={"Authorization": "Bearer " + access})
+                if isinstance(info, dict) and str(info.get("sub")) == c["sub"]:
+                    for k, v in info.items():
+                        c.setdefault(k, v)
+            except SsoError:
+                pass  # the ID token alone is enough to sign in
+    vals = claim_values(c, p["claim"])
+    if p["type"] == "microsoft" and p["claim"] == "groups" and not vals and "groups" in (c.get("_claim_names") or {}) and access:  # in too many groups for the token: ask Graph
+        try:
+            vals = [str(x) for x in sso_call(f"{MS_GRAPH}/me/getMemberObjects", True, body={"securityEnabledOnly": False}, headers={"Authorization": "Bearer " + access}).get("value", [])]
+        except SsoError as e:
+            raise SsoError(f"This account is in too many groups for the sign-in token, and the list couldn't be fetched from Microsoft Graph ({e}). Use an app role instead.")
+    role = sso_role(p, vals)
+    if not role:
+        raise SsoError("You signed in, but this account isn't allowed to use Beacon. Ask an admin to give you access at the identity provider.")
+    email = next((c[k].strip() for k in ("email", "preferred_username", "upn") if isinstance(c.get(k), str) and EMAIL.match(c[k].strip())), "")
+    if p["domains"]:
+        if email.rsplit("@", 1)[-1].lower() not in {x.lower() for x in p["domains"]}:
+            raise SsoError("Sign-in is limited to certain email domains, and this account's isn't one of them.")
+        if c.get("email_verified") is False:
+            raise SsoError("The identity provider hasn't verified this account's email address.")
+    display = next((c[k].strip() for k in ("name", "preferred_username", "email") if isinstance(c.get(k), str) and c[k].strip()), "") or email.split("@")[0]
+    return sso_user(p, c["sub"], role, email, display)
+
+
+def sso_fail(pid, msg):  # back to the sign-in screen with the reason, which it reads from a short-lived cookie (a link can't put words on that screen)
+    msg = re.sub(r"\s+", " ", str(msg)).strip()[:300]
+    if SSO_ID.match(pid):
+        SSO_LAST[pid] = {"ts": time.time(), "ok": False, "error": msg, "user": ""}
+    print(f"single sign-on failed: {msg}", flush=True)
+    r = redirect("/")
+    r.set_cookie("beacon_sso_err", urllib.parse.quote(msg), max_age=120, samesite="Lax", secure=flag("COOKIE_SECURE"), path="/")
+    return r
+
+
+@app.get("/api/sso/providers")
+def sso_providers():  # public: the sign-in screen's buttons
+    return jsonify(providers=[{"id": p["id"], "name": p["name"], "type": p["type"]} for p in sso_saved()["providers"] if p["enabled"]])
+
+
+@app.get("/api/sso/<pid>/login")
+def sso_login(pid):
+    try:
+        c = sso_saved()
+        p = next((x for x in c["providers"] if x["id"] == pid and x["enabled"]), None)
+        if not p:
+            raise SsoError("That sign-in option isn't available.")
+        doc, now = sso_doc(p), time.time()
+        state, nonce, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(24), secrets.token_urlsafe(48)
+        session["sso"] = {"p": pid, "s": state, "n": nonce, "v": verifier, "t": now}  # in this browser's own signed cookie: nothing here for an anonymous flood to fill up, and the sign-in can only be finished in this browser
+        q = {"response_type": "code", "client_id": p["client_id"], "redirect_uri": sso_redirect(c, pid), "scope": sso_scope(p), "state": state, "nonce": nonce,
+             "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode(), "code_challenge_method": "S256"}
+        if p["type"] == "microsoft":
+            q["response_mode"] = "query"
+        url = doc["authorization_endpoint"]
+        return redirect(url + ("&" if "?" in url else "?") + urllib.parse.urlencode(q))
+    except SsoError as e:
+        return sso_fail(pid, str(e))
+
+
+@app.get("/api/sso/<pid>/callback")
+def sso_callback(pid):
+    try:
+        c = sso_saved()
+        p = next((x for x in c["providers"] if x["id"] == pid and x["enabled"]), None)
+        state, pend = request.args.get("state", ""), session.pop("sso", None)  # a sign-in can be completed once, and only in the browser that started it
+        if not (p and isinstance(pend, dict) and pend.get("p") == pid and time.time() - pend.get("t", 0) < 600 and state.isascii() and secrets.compare_digest(str(pend.get("s", "")).encode(), state.encode())):
+            raise SsoError("That sign-in expired, or it was started in a different browser. Please try again.")
+        if request.args.get("error"):
+            why = request.args.get("error_description") or request.args["error"]
+            raise SsoError(((why.splitlines() or [""])[0])[:200])
+        code = request.args.get("code", "")
+        if not code:
+            raise SsoError("The provider didn't send a sign-in code.")
+        doc = sso_doc(p)
+        form = {"grant_type": "authorization_code", "code": code, "redirect_uri": sso_redirect(c, pid), "client_id": p["client_id"], "code_verifier": pend["v"]}
+        h, methods = {}, doc.get("token_endpoint_auth_methods_supported")
+        if p["client_secret"]:
+            if isinstance(methods, list) and "client_secret_post" not in methods and "client_secret_basic" in methods:
+                h["Authorization"] = "Basic " + base64.b64encode(f"{urllib.parse.quote(p['client_id'], safe='')}:{urllib.parse.quote(p['client_secret'], safe='')}".encode()).decode()
+            else:
+                form["client_secret"] = p["client_secret"]
+        tok = sso_call(doc["token_endpoint"], p["verify"], form=form, headers=h)
+        if not isinstance(tok, dict) or not isinstance(tok.get("id_token"), str):
+            raise SsoError("The provider didn't return an ID token. Check that it allows the openid scope for this client.")
+        u = sso_signin(p, doc, sso_verify(p, doc, tok["id_token"], pend["n"]), tok.get("access_token") if isinstance(tok.get("access_token"), str) else "")
+        SSO_LAST[pid] = {"ts": time.time(), "ok": True, "error": "", "user": u["name"]}
+        r = redirect("/")
+    except SsoError as e:
+        r = sso_fail(pid, str(e))
+    except Exception as e:  # the log has the details; the person sees something short
+        print("single sign-on error:", repr(e), flush=True)
+        r = sso_fail(pid, "Sign-in failed. The Beacon log has the details.")
+    return r
+
+
+def sso_pub(p, c):  # a provider as the page sees it: no client secret
+    return {**{k: p[k] for k in ("id", "type", "name", "enabled", "tenant", "issuer", "client_id", "verify", "scopes", "claim", "role")}, "allow": ", ".join(p["allow"]), "admins": ", ".join(p["admins"]),
+            "domains": ", ".join(p["domains"]), "secret": bool(p["client_secret"]), "redirect": sso_redirect(c, p["id"])}
+
+
+@app.get("/api/sso")
+def sso_info():  # admin
+    c = sso_saved()
+    return jsonify(public_url=c["public_url"], base=sso_base(c), now=time.time(), last=SSO_LAST, providers=[sso_pub(p, c) for p in c["providers"]])
+
+
+@app.put("/api/sso")
+@locked
+def set_sso():  # Beacon's public address and/or the whole list of providers; anything left out stays as it is
+    j, cur = jbody(), sso_saved()
+    new = {"public_url": cur["public_url"], "providers": cur["providers"]}
+    if "public_url" in j:
+        u = str(j["public_url"] or "").strip().rstrip("/")
+        try:
+            s = urllib.parse.urlsplit(u)
+            good = not u or (s.scheme in ("http", "https") and bool(s.hostname) and not s.query and not s.fragment and len(u) <= 300)
+        except ValueError:
+            good = False
+        if not good:
+            return bad("Enter Beacon's address like https://beacon.example.com, or leave it blank.")
+        new["public_url"] = u
+    if "providers" in j:
+        rows, old, out, ids, names = j["providers"], {p["id"]: p for p in cur["providers"]}, [], set(), set()
+        if not isinstance(rows, list) or len(rows) > 20:
+            return bad("Add up to 20 providers.")
+        for r in rows:
+            r = r if isinstance(r, dict) else {}
+            name = str(r.get("name", "")).strip()[:40]
+            if not name or name.lower() in names:
+                return bad("Give every provider its own name." if name else "Give every provider a name.")
+            names.add(name.lower())
+            t, rid = r.get("type"), str(r.get("id") or "")
+            if t not in SSO_TYPES:
+                return bad(f"{name}: unknown kind of provider.")
+            was = old.get(rid) if old.get(rid, {}).get("type") == t else None
+            d, err = sso_check({**r, "type": t}, was or sso_tidy({"type": t}))
+            if err:
+                return bad(f"{name}: {err}")
+            if not (rid not in ids and (was or (SSO_ID.match(rid) and rid not in old))):  # a new provider may bring its own id (the page shows its redirect address before saving)
+                rid = secrets.token_hex(4)
+            ids.add(rid)
+            out.append({**d, "id": rid, "name": name})
+        new["providers"] = out
+        for k in [k for k in SSO_LAST if k not in ids]:
+            del SSO_LAST[k]
+    write_private(SSO_FILE, new)
+    SSO_DOCS.clear()
+    SSO_KEYS.clear()
+    SSO_BAD.clear()
+    return sso_info()
+
+
+@app.post("/api/sso/test")
+def test_sso():  # checks that the provider can be reached and answers like an OpenID Connect provider, using the settings as they are on the page
+    j, c = jbody(), sso_saved()
+    t = j.get("type")
+    if t not in SSO_TYPES:
+        return bad("Unknown kind of provider.")
+    was = next((p for p in c["providers"] if p["id"] == j.get("id") and p["type"] == t), None)
+    d, err = sso_check({**j, "type": t}, was or sso_tidy({"type": t}), test=True)
+    if err:
+        return jsonify(ok=False, error=err)
+    d["id"] = str(j.get("id") or "")
+    try:
+        doc = sso_doc(d, fresh=True)
+        keys = sso_call(doc["jwks_uri"], d["verify"])
+    except SsoError as e:
+        return jsonify(ok=False, error=str(e))
+    return jsonify(ok=True, issuer=doc["issuer"], host=urllib.parse.urlsplit(doc["authorization_endpoint"]).netloc, keys=len(keys.get("keys", [])) if isinstance(keys, dict) and isinstance(keys.get("keys"), list) else 0)
 
 
 @app.get("/healthz")
@@ -477,7 +1667,7 @@ def healthz():
 
 
 def fields():
-    j = request.get_json(silent=True) or {}
+    j = jbody()
     name, host = str(j.get("name", "")).strip()[:60], str(j.get("host", "")).strip()
     if not name or not HOST.match(host):
         raise ValueError("Enter a name and a valid IP address or hostname.")
@@ -487,11 +1677,16 @@ def fields():
 def extra(kind):  # a server entry can be a physical server or a virtual machine
     if kind != "servers":
         return {}
-    return {"type": "vm" if (request.get_json(silent=True) or {}).get("type") == "vm" else "server"}
+    return {"type": "vm" if (jbody()).get("type") == "vm" else "server"}
 
 
 def bad(m, code=400):
     return jsonify(error=m), code
+
+
+def jbody():  # the request's JSON when it is an object; anything else counts as empty, so a wrongly shaped body gets the ordinary "enter ..." message instead of a crash
+    j = request.get_json(silent=True)
+    return j if isinstance(j, dict) else {}
 
 
 TABLES = {"devices": ("samples", wake), "servers": ("pings", swake)}  # history table and wake-up event per list
@@ -510,6 +1705,8 @@ def add_item(kind):
     if any(d["name"] == name for d in lst):
         return bad("That name is already in use.")
     save_items(kind, lst + [{"name": name, "host": host, **extra(kind)}])
+    if kind == "devices":
+        ignore(host, False)
     TABLES[kind][1].set()  # check right away
     return jsonify(ok=True)
 
@@ -531,6 +1728,8 @@ def edit_item(kind, old):
         return bad("That name is already in use.")
     cur.update(name=name, host=host, **extra(kind))
     save_items(kind, lst)
+    if kind == "devices":
+        ignore(host, False)
     if name != old:
         sql(f"UPDATE {TABLES[kind][0]} SET dev=? WHERE dev=?", (name, old))  # history follows the rename
     prev.pop(old, None)
@@ -543,7 +1742,10 @@ def edit_item(kind, old):
 def delete_item(kind, name):
     if kind not in TABLES:
         return bad("Unknown list.", 404)
+    gone = next((d for d in items(kind) if d["name"] == name), None)
     save_items(kind, [d for d in items(kind) if d["name"] != name])
+    if kind == "devices" and gone:
+        ignore(gone["host"], True)
     sql(f"DELETE FROM {TABLES[kind][0]} WHERE dev=?", (name,))
     prev.pop(name, None)
     return jsonify(ok=True)
@@ -617,7 +1819,7 @@ def recent_fails(key):  # failed attempts in the last five minutes for an addres
 
 @app.post("/api/login")
 def login():
-    j = request.get_json(silent=True) or {}
+    j = jbody()
     if j.get("guest"):
         if not conf()["guest"]:
             return bad("Guest access is turned off.", 403)
@@ -645,7 +1847,7 @@ def login():
 def setup():  # first run only: create the admin, then sign them in. Closed for good once any user exists.
     if not needs_setup():
         return bad("Setup is already complete.", 403)
-    j = request.get_json(silent=True) or {}
+    j = jbody()
     name, email, pw = str(j.get("name", "")).strip()[:40] or USER, str(j.get("email", "")).strip()[:320], str(j.get("password", ""))
     if not EMAIL.match(email):
         return bad("Enter a valid email address.")
@@ -668,10 +1870,12 @@ def logout():
 @app.post("/api/me/password")
 @locked
 def change_password():
-    j, lst = request.get_json(silent=True) or {}, users()
+    j, lst = jbody(), users()
     u = next((x for x in lst if x["name"] == who()["name"]), None)
     if not u:
         return bad("Guests can't change a password.", 403)
+    if u.get("sso"):
+        return bad("This account signs in through " + str(u["sso"].get("n", "single sign-on")) + ", so its password is managed there.", 403)
     recent = recent_fails("pw:" + u["name"])  # guessing the current password is limited like signing in
     if len(recent) >= conf()["max_attempts"]:
         return bad("Too many attempts. Try again in a few minutes.", 429)
@@ -688,13 +1892,13 @@ def change_password():
 
 @app.get("/api/users")
 def list_users():
-    return jsonify(users=[{"name": u["name"], "role": u["role"], "email": u.get("email", "")} for u in users()], guest=conf()["guest"])
+    return jsonify(users=[{"name": u["name"], "role": u["role"], "email": u.get("email", ""), "sso": str(u["sso"].get("n", "")) if isinstance(u.get("sso"), dict) else ""} for u in users()], guest=conf()["guest"])
 
 
 @app.post("/api/users")
 @locked
 def add_user():
-    j, lst = request.get_json(silent=True) or {}, users()
+    j, lst = jbody(), users()
     name, pw, role = str(j.get("name", "")).strip()[:40], str(j.get("password", "")), j.get("role", "viewer")
     if not name or role not in ("admin", "user", "viewer"):
         return bad("Enter a name and a role.")
@@ -709,14 +1913,16 @@ def add_user():
 @app.put("/api/users/<path:name>")
 @locked
 def edit_user(name):
-    j, lst = request.get_json(silent=True) or {}, users()
+    j, lst = jbody(), users()
     u = next((x for x in lst if x["name"] == name), None)
     if not u:
         return bad("Not found.", 404)
+    if u.get("sso"):
+        return bad("Roles for single sign-on accounts come from the identity provider, and they have no password.")
     if "role" in j:
         if j["role"] not in ("admin", "user", "viewer"):
             return bad("Unknown role.")
-        if u["role"] == "admin" and j["role"] != "admin" and sum(x["role"] == "admin" for x in lst) < 2:
+        if u["role"] == "admin" and j["role"] != "admin" and sum(x["role"] == "admin" and not x.get("sso") for x in lst) < 2:
             return bad("There has to be at least one admin.")
         u["role"] = j["role"]
     if j.get("password"):
@@ -736,7 +1942,7 @@ def delete_user(name):
     u = next((x for x in lst if x["name"] == name), None)
     if not u:
         return bad("Not found.", 404)
-    if u["role"] == "admin" and sum(x["role"] == "admin" for x in lst) < 2:
+    if u["role"] == "admin" and not u.get("sso") and sum(x["role"] == "admin" and not x.get("sso") for x in lst) < 2:  # single sign-on admins don't count: their role can change at their next sign-in
         return bad("There has to be at least one admin.")
     save_users([x for x in lst if x is not u])
     return jsonify(ok=True)
@@ -759,7 +1965,7 @@ def get_brand():  # public: the sign-in screen needs it
 @app.put("/api/brand")
 @locked
 def put_brand():
-    j, b = request.get_json(silent=True) or {}, brand()
+    j, b = jbody(), brand()
     for k, n in (("name", 40), ("tab", 80), ("tagline", 140)):
         if k in j:
             b[k] = str(j[k]).strip()[:n]
@@ -796,6 +2002,8 @@ def sloop():
                 res = list(ex.map(lambda s: (s["name"], ping(s["host"])), items("servers")))
             for n, ms in res:
                 sql("INSERT INTO pings VALUES (?,?,?)", (n, t0, ms))
+                watch("server", n, ms is not None, "It doesn't answer ping.")
+            notify_prune("server", {n for n, _ in res})
         except Exception as e:
             print("ping error:", e, flush=True)
         swake.wait(max(1, conf()["server_interval"] - (time.time() - t0)))
@@ -961,7 +2169,7 @@ def get_icon():
 
 @app.post("/api/icon/resolve")
 def post_icon():
-    name = str((request.get_json(silent=True) or {}).get("name", "")).strip()[:100]
+    name = str((jbody()).get("name", "")).strip()[:100]
     return jsonify(resolve_icon(name)) if name else bad("Enter a name first.")
 
 
@@ -1018,7 +2226,7 @@ def list_hostkeys():  # admin: the SSH keys Beacon has pinned, matched to your d
 @app.post("/api/hostkeys/forget")
 @locked
 def forget_hostkeys():  # admin: those devices are trusted again the next time they are polled
-    j = request.get_json(silent=True) or {}
+    j = jbody()
     everyone, hosts = j.get("all") is True, j.get("hosts")
     if not everyone and not (isinstance(hosts, list) and hosts and all(isinstance(h, str) for h in hosts)):
         return bad("Choose at least one device.")
@@ -1053,7 +2261,7 @@ def security():  # admin: the values the Security page shows
 @app.post("/api/storage/purge")
 @locked
 def purge():
-    what = (request.get_json(silent=True) or {}).get("what")
+    what = (jbody()).get("what")
     if what == "icons":  # icons are fetched again when needed
         return jsonify(ok=True, removed=clear_icons())
     if what == "history":  # graphs start again from now; devices, servers and settings stay
@@ -1084,3 +2292,5 @@ for _a in (read_json(os.path.join(DATA, "dash.json"), {}).get("apps", {}) if isi
     if isinstance(_a, dict) and not _a.get("icon"):
         queue_icon(_a.get("name", ""))
 threading.Thread(target=sloop, daemon=True).start()
+threading.Thread(target=dloop, daemon=True).start()
+threading.Thread(target=notify_worker, daemon=True).start()
