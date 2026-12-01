@@ -7,6 +7,7 @@ HERE = Path(__file__).resolve().parent; sys.path.insert(0, str(HERE))
 from fake_idp import IdP
 DATA = tempfile.mkdtemp(); PORT = 5068; U = f"http://127.0.0.1:{PORT}/"
 idp = IdP(); KC_ISS = idp.base + "/realms/home"
+PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="  # a real 1x1 picture, as the provider's picture
 env = {**os.environ, "DATA_DIR": DATA, "PYTHONPATH": str(HERE / "stub"), "UI_USER": "boss", "UI_PASSWORD": "secret123", "SSH_USER": "x"}
 srv = subprocess.Popen([sys.executable, str(HERE / "serve_sim.py"), str(PORT)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(3)
 res = [0, 0]
@@ -48,16 +49,22 @@ try:
     pg.click("#sso-cfg"); pg.wait_for_timeout(400); rows().nth(1).locator(".f-on").check(); pg.click("#od-save"); pg.wait_for_timeout(500)
 
     # a person signs in through the provider
-    idp.person = {"iss": KC_ISS, "sub": "kc-kay", "claims": {"name": "Kay Keycloak", "email": "kay@home.lan", "realm_access": {"roles": ["beacon-admin"]}}}
+    idp.person = {"iss": KC_ISS, "sub": "kc-kay", "claims": {"name": "Kay Keycloak", "email": "kay@home.lan", "picture": PIXEL, "realm_access": {"roles": ["beacon-admin"]}}}
     c2 = fresh(); p2 = page(c2); p2.goto(U); p2.wait_for_timeout(1000)
     btns = p2.locator("#sso-b button")
     ok("the sign-in screen offers a button for each provider that is on, below the password form", p2.is_visible("#lf") and btns.count() == 2 and btns.nth(0).inner_text() == "Sign in with Home Keycloak" and btns.nth(1).inner_text() == "Sign in with Microsoft 365", [btns.nth(i).inner_text() for i in range(btns.count())])
     p2.screenshot(path="/tmp/sso_splash.png")
     btns.nth(0).click(); p2.wait_for_timeout(3000)
     me = p2.evaluate("fetch('/api/me').then(r => r.json())")["user"]
-    ok("clicking it goes to the provider and back, signed in with the role the provider's claim gives", me == {"name": "Kay Keycloak", "role": "admin", "sso": "Home Keycloak"} and p2.url == U and not p2.is_visible("#splash"), (me, p2.url))
-    p2.click("#sb"); p2.click("#sn button[data-s=account]"); p2.wait_for_timeout(300)
-    ok("the Account page has no password form for it", not p2.is_visible("#pf") and "Home Keycloak" in p2.inner_text("#sso-acct") and p2.is_visible("#sso-acct"))
+    ok("clicking it goes to the provider and back, signed in with the role the provider's claim gives", (me["name"], me["role"], me["sso"], me["display"], me["email"], me["avatar"] > 0) == ("Kay Keycloak", "admin", "Home Keycloak", "Kay Keycloak", "kay@home.lan", True) and p2.url == U and not p2.is_visible("#splash"), (me, p2.url))
+    ok("their picture, from the provider, is in the top bar", p2.locator("#who .av img").count() == 1 and p2.evaluate("document.querySelector('#who .av img').complete && document.querySelector('#who .av img').naturalWidth") == 1)
+    p2.click("#who"); ok("the account menu has Profile and Sign out, but no Change password", p2.is_visible("#um-prof") and p2.is_visible("#umo") and not p2.is_visible("#um-pw"))
+    p2.click("#um-prof"); p2.wait_for_timeout(300)
+    ok("the profile is the provider's, and can't be edited", p2.is_visible("#pd") and p2.input_value("#pd-disp") == "Kay Keycloak" and p2.input_value("#pd-mail") == "kay@home.lan" and p2.evaluate("document.querySelector('#pd-disp').readOnly && document.querySelector('#pd-mail').readOnly")
+       and not p2.is_visible("#pd-save") and not p2.is_visible("#pd-up") and not p2.is_visible("#pd-rm") and "Home Keycloak" in p2.inner_text("#pd-note") and p2.inner_text("#pd-name") == "Kay Keycloak", p2.inner_text("#pd"))
+    p2.screenshot(path="/tmp/sso_profile.png"); p2.click("#pd-x")
+    ok("and the server refuses the same edit if the page is bypassed", p2.evaluate("fetch('/api/me/profile', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({display: 'x'})}).then(r => r.status)") == 403)
+    p2.click("#sb"); ok("Settings has no Account page any more", p2.locator("#sn button[data-s=account]").count() == 0 and p2.locator("section[data-s=account]").count() == 0)
     p2.click("#sn button[data-s=users]"); p2.wait_for_timeout(700); row = p2.locator('#ulist .ur[data-n="Kay Keycloak"]')
     ok("the Users page shows it as signing in through the provider, with nothing to set but Delete", row.count() == 1 and "signs in through Home Keycloak" in row.inner_text() and row.locator("select").count() == 0 and row.locator(".np").count() == 0 and row.locator(".del").count() == 1, row.inner_text())
     pg.click("#sn button[data-s=users]"); pg.wait_for_timeout(700)

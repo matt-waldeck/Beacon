@@ -100,7 +100,7 @@ h1{display:flex;align-items:center;gap:.5rem}
 .av{display:grid;place-items:center;width:1.6rem;height:1.6rem;border-radius:50%;background:var(--blue);color:var(--on-blue);font-style:normal;font-size:.8rem;font-weight:600}
 dialog{padding:0;border:1px solid var(--rule);border-radius:var(--r);color:var(--ink);background:color-mix(in srgb,var(--field) 80%,transparent);backdrop-filter:blur(40px) saturate(180%);-webkit-backdrop-filter:blur(40px) saturate(180%);box-shadow:var(--sh);width:min(780px,94vw);height:min(620px,90vh);overflow:hidden}
 dialog[open]{display:grid;grid-template-columns:11.5rem 1fr}
-#kd,#ud,#nd,#od,#cd{width:min(480px,94vw);height:auto;max-height:85vh;overflow:auto}#ud,#nd,#od{width:min(660px,94vw)}#cd{width:min(440px,94vw)}#kd[open],#ud[open],#nd[open],#od[open],#cd[open]{display:block}#ud,#nd,#od,#cd{height:fit-content}#ud label,#nd label,#od label{display:flex;justify-content:space-between;align-items:center;gap:1rem;margin:.55rem 0}#ud input:not([type=checkbox]),#nd input:not([type=checkbox]),#od input:not([type=checkbox]){width:min(18rem,100%)}#ud label.chk,#nd label.chk,#od label.chk{justify-content:flex-start}.ds{border:1px solid var(--rule);border-radius:var(--r);padding:.8rem .9rem;margin:.7rem 0;display:grid;grid-template-columns:1fr 1fr;gap:.55rem .8rem}.ds .wide{grid-column:1/-1}#ud .ds label,#nd .ds label,#od .ds label{display:grid;gap:.2rem;margin:0;font-size:.82rem;color:var(--mute);justify-content:stretch}#ud .ds label.chk,#nd .ds label.chk,#od .ds label.chk{display:flex;align-items:center;align-self:end;color:var(--ink);font-size:.9rem;padding-bottom:.45rem}#ud .ds input:not([type=checkbox]),#nd .ds input:not([type=checkbox]),#od .ds input:not([type=checkbox]),#nd .ds select,#od .ds select{width:100%;color:var(--ink)}#ud .sf,#nd .sf,#od .sf{position:sticky;bottom:-1.2rem;margin:.8rem -1.4rem -1.2rem;padding:.75rem 1.4rem;border-top:1px solid var(--rule);background:color-mix(in srgb,var(--field) 92%,transparent);backdrop-filter:blur(12px)}.dr{display:flex;gap:.6rem;align-items:center;justify-content:flex-end}.dr .f-res{flex:1;min-width:0;margin:0}.sbody section.uni{align-content:stretch;grid-template-rows:auto 1fr auto;min-height:100%}#u-foot{position:sticky;bottom:-1.25rem;margin:0 -1.5rem -1.25rem;padding:.75rem 1.5rem;display:flex;justify-content:space-between;align-items:center;gap:.6rem;border-top:1px solid var(--rule);background:color-mix(in srgb,var(--field) 88%,transparent);backdrop-filter:blur(12px)}.us{border:1px solid var(--rule);border-radius:var(--r);padding:.8rem 1rem;display:grid;gap:.55rem}.uh{display:flex;justify-content:space-between;align-items:center;gap:.8rem}.uh small{color:var(--mute)}.neon{--nc:#39ff88;display:inline-block;padding:.12rem .85rem;border-radius:999px;border:1px solid var(--nc);background:#0b0e14;color:var(--nc);font-size:.7rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;text-shadow:0 0 3px var(--nc),0 0 9px var(--nc),0 0 18px var(--nc);box-shadow:0 0 7px color-mix(in srgb,var(--nc) 60%,transparent),inset 0 0 7px color-mix(in srgb,var(--nc) 28%,transparent)}.neon.err{--nc:#ff4d6d}.neon.wait{--nc:#ffb02e}@keyframes flick{0%,18%,22%,62%,64%,100%{opacity:1}20%,63%{opacity:.5}}.neon.err,.neon.wait{animation:flick 3.2s infinite}@media(prefers-reduced-motion:reduce){.neon{animation:none!important}}.tile.list .c4,.tile.list .lh .hs[data-c="4"]{display:none}.tile.list.msite .c4,.tile.list.msite .lh .hs[data-c="4"]{display:block}.tile.list.msite .lh,.tile.list.msite .lr{grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1.2fr) minmax(0,.8fr) minmax(0,.8fr) 1rem}.msite .lh .hs[data-c="0"],.msite .lr .nm{order:-2}.msite .lh .hs[data-c="4"],.msite .lr .c4{order:-1}.sitef{margin-left:auto;max-width:11rem}@container(max-width:560px){.tile.list.msite .lh .hs[data-c="4"],.tile.list.msite .lr .c4{display:none}.tile.list.msite:not(.apps) .lh,.tile.list.msite:not(.apps) .lr{grid-template-columns:minmax(0,1.3fr) minmax(0,1.3fr) 3rem .8rem;gap:.5rem}}.cl{list-style:none;margin:.7rem 0 0;padding:0;max-height:50vh;overflow:auto}.cl li{display:grid;grid-template-columns:auto 1fr auto auto;gap:.6rem;align-items:center;padding:.5rem .2rem;border-bottom:1px solid var(--rule)}.cl li:last-child{border:0}.tag{font-size:.72rem;padding:.1rem .6rem;border-radius:999px;background:color-mix(in srgb,var(--blue) 14%,transparent);color:var(--blue)}.kb{padding:1.2rem 1.4rem}.kr{display:flex;gap:.7rem;align-items:flex-start;padding:.5rem 0;border-bottom:1px solid var(--rule);cursor:pointer}.kr input{margin-top:.25rem}.kr small{display:block;opacity:.7;overflow-wrap:anywhere}#klist{max-height:40vh;overflow:auto}
+#kd,#ud,#nd,#od,#pd,#pw,#cd{width:min(480px,94vw);height:auto;max-height:85vh;overflow:auto}#ud,#nd,#od,#pd,#pw{width:min(660px,94vw)}#cd{width:min(440px,94vw)}#kd[open],#ud[open],#nd[open],#od[open],#pd[open],#pw[open],#cd[open]{display:block}#ud,#nd,#od,#pd,#pw,#cd{height:fit-content}#ud label,#nd label,#od label,#pd label,#pw label{display:flex;justify-content:space-between;align-items:center;gap:1rem;margin:.55rem 0}#ud input:not([type=checkbox]),#nd input:not([type=checkbox]),#od input:not([type=checkbox]),#pd input:not([type=checkbox]),#pw input:not([type=checkbox]){width:min(18rem,100%)}#ud label.chk,#nd label.chk,#od label.chk,#pd label.chk,#pw label.chk{justify-content:flex-start}.ds{border:1px solid var(--rule);border-radius:var(--r);padding:.8rem .9rem;margin:.7rem 0;display:grid;grid-template-columns:1fr 1fr;gap:.55rem .8rem}.ds .wide{grid-column:1/-1}#ud .ds label,#nd .ds label,#od .ds label,#pd .ds label,#pw .ds label{display:grid;gap:.2rem;margin:0;font-size:.82rem;color:var(--mute);justify-content:stretch}#ud .ds label.chk,#nd .ds label.chk,#od .ds label.chk,#pd .ds label.chk,#pw .ds label.chk{display:flex;align-items:center;align-self:end;color:var(--ink);font-size:.9rem;padding-bottom:.45rem}#ud .ds input:not([type=checkbox]),#nd .ds input:not([type=checkbox]),#od .ds input:not([type=checkbox]),#pd .ds input:not([type=checkbox]),#pw .ds input:not([type=checkbox]),#nd .ds select,#od .ds select,#pd .ds select,#pw .ds select{width:100%;color:var(--ink)}#ud .sf,#nd .sf,#od .sf,#pd .sf,#pw .sf{position:sticky;bottom:-1.2rem;margin:.8rem -1.4rem -1.2rem;padding:.75rem 1.4rem;border-top:1px solid var(--rule);background:color-mix(in srgb,var(--field) 92%,transparent);backdrop-filter:blur(12px)}.dr{display:flex;gap:.6rem;align-items:center;justify-content:flex-end}.dr .f-res{flex:1;min-width:0;margin:0}.sbody section.uni{align-content:stretch;grid-template-rows:auto 1fr auto;min-height:100%}#u-foot{position:sticky;bottom:-1.25rem;margin:0 -1.5rem -1.25rem;padding:.75rem 1.5rem;display:flex;justify-content:space-between;align-items:center;gap:.6rem;border-top:1px solid var(--rule);background:color-mix(in srgb,var(--field) 88%,transparent);backdrop-filter:blur(12px)}.us{border:1px solid var(--rule);border-radius:var(--r);padding:.8rem 1rem;display:grid;gap:.55rem}.uh{display:flex;justify-content:space-between;align-items:center;gap:.8rem}.uh small{color:var(--mute)}.neon{--nc:#39ff88;display:inline-block;padding:.12rem .85rem;border-radius:999px;border:1px solid var(--nc);background:#0b0e14;color:var(--nc);font-size:.7rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;text-shadow:0 0 3px var(--nc),0 0 9px var(--nc),0 0 18px var(--nc);box-shadow:0 0 7px color-mix(in srgb,var(--nc) 60%,transparent),inset 0 0 7px color-mix(in srgb,var(--nc) 28%,transparent)}.neon.err{--nc:#ff4d6d}.neon.wait{--nc:#ffb02e}@keyframes flick{0%,18%,22%,62%,64%,100%{opacity:1}20%,63%{opacity:.5}}.neon.err,.neon.wait{animation:flick 3.2s infinite}@media(prefers-reduced-motion:reduce){.neon{animation:none!important}}.tile.list .c4,.tile.list .lh .hs[data-c="4"]{display:none}.tile.list.msite .c4,.tile.list.msite .lh .hs[data-c="4"]{display:block}.tile.list.msite .lh,.tile.list.msite .lr{grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1.2fr) minmax(0,.8fr) minmax(0,.8fr) 1rem}.msite .lh .hs[data-c="0"],.msite .lr .nm{order:-2}.msite .lh .hs[data-c="4"],.msite .lr .c4{order:-1}.sitef{margin-left:auto;max-width:11rem}@container(max-width:560px){.tile.list.msite .lh .hs[data-c="4"],.tile.list.msite .lr .c4{display:none}.tile.list.msite:not(.apps) .lh,.tile.list.msite:not(.apps) .lr{grid-template-columns:minmax(0,1.3fr) minmax(0,1.3fr) 3rem .8rem;gap:.5rem}}.cl{list-style:none;margin:.7rem 0 0;padding:0;max-height:50vh;overflow:auto}.cl li{display:grid;grid-template-columns:auto 1fr auto auto;gap:.6rem;align-items:center;padding:.5rem .2rem;border-bottom:1px solid var(--rule)}.cl li:last-child{border:0}.tag{font-size:.72rem;padding:.1rem .6rem;border-radius:999px;background:color-mix(in srgb,var(--blue) 14%,transparent);color:var(--blue)}.kb{padding:1.2rem 1.4rem}.kr{display:flex;gap:.7rem;align-items:flex-start;padding:.5rem 0;border-bottom:1px solid var(--rule);cursor:pointer}.kr input{margin-top:.25rem}.kr small{display:block;opacity:.7;overflow-wrap:anywhere}#klist{max-height:40vh;overflow:auto}
 dialog::backdrop{background:rgba(0,0,0,.28);backdrop-filter:blur(4px)}
 #sn{display:flex;flex-direction:column;gap:2px;padding:1rem .75rem;border-right:1px solid var(--rule)}
 #sn button{text-align:left;border:0;background:none;color:var(--mute)}#sn button[aria-current=true]{background:color-mix(in srgb,var(--blue) 16%,transparent);color:var(--ink)}
@@ -230,7 +230,8 @@ textarea{font:inherit;padding:.5rem .65rem;border:1px solid var(--rule);border-r
 [data-style=stark] .tile::before,[data-style=stark] .tile::after{transition:width .2s,height .2s}
 [data-hover=glow][data-style=stark] #grid .tile:hover::before,[data-hover=glow][data-style=stark] #grid .tile:hover::after,[data-hover=glow][data-style=stark] #ov .tile:hover::before,[data-hover=glow][data-style=stark] #ov .tile:hover::after{width:22px;height:22px}
 @media(prefers-reduced-motion:reduce){[data-style=stark] *{animation:none!important}}
-#sso-b{display:grid;gap:.5rem}#sso-b .gb{width:100%}#sso-b .or{text-align:center;color:var(--mute);font-size:.85rem}#od code{word-break:break-all;user-select:all}
+#sso-b{display:grid;gap:.5rem}#sso-b .gb{width:100%}#sso-b .or{text-align:center;color:var(--mute);font-size:.85rem}#od code,#pd code,#pw code{word-break:break-all;user-select:all}
+.av{overflow:hidden}.av img{width:100%;height:100%;object-fit:cover;display:block}.av.lg{width:4.5rem;height:4.5rem;font-size:1.8rem}#um-who{margin:0;display:flex;gap:.6rem;align-items:center}.menu.sm{width:14.5rem}#pd .pr{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}#pd .pr .dr{justify-content:flex-start}#pd input[readonly]{opacity:.7}#pd dl{margin:.5rem 0}#pd p{margin:.4rem 0}
 </style></head>
 <body class="booting"><main>
 <header><h1><span class="bl logo"></span><span class="bn">Beacon</span></h1>
@@ -240,9 +241,9 @@ textarea{font:inherit;padding:.5rem .65rem;border:1px solid var(--rule);border-r
 <button id="edit" hidden>Edit layout</button>
 <button id="sb">Settings</button>
 <span class="uw"><button id="who" class="chip" hidden aria-haspopup="menu" aria-expanded="false"><i class="av"></i><span id="wn"></span></button>
-<div id="um" class="menu sm" role="menu" hidden><p class="mute" style="margin:0">Signed in as <b id="umn"></b><br><span id="umr"></span></p><button id="umo" role="menuitem">Sign out</button></div></span></div></header>
+<div id="um" class="menu sm" role="menu" hidden><p class="mute" id="um-who"><i class="av"></i><span>Signed in as <b id="umn"></b><br><span id="umr"></span></span></p><button id="um-prof" role="menuitem">Profile…</button><button id="um-pw" role="menuitem">Change password…</button><button id="umo" role="menuitem">Sign out</button></div></span></div></header>
 <dialog id="sd">
-<div id="sn"><button data-s="look">Appearance</button><button data-s="mon" data-r="3">Monitoring</button><button data-s="unifi" data-r="3">UniFi</button><button data-s="notify" data-r="3">Notifications</button><button data-s="sec" data-r="3">Security</button><button data-s="sso" data-r="3">Single sign-on</button><button data-s="brand" data-r="3">Branding</button><button data-s="users" data-r="3">Users</button><button data-s="account" data-r="acct">Account</button><button data-s="fb" data-r="ng">Feedback</button><button data-s="about">About</button></div>
+<div id="sn"><button data-s="look">Appearance</button><button data-s="mon" data-r="3">Monitoring</button><button data-s="unifi" data-r="3">UniFi</button><button data-s="notify" data-r="3">Notifications</button><button data-s="sec" data-r="3">Security</button><button data-s="sso" data-r="3">Single sign-on</button><button data-s="brand" data-r="3">Branding</button><button data-s="users" data-r="3">Users</button><button data-s="fb" data-r="ng">Feedback</button><button data-s="about">About</button></div>
 <div class="sbody"><button id="sx" class="close" aria-label="Close">✕</button>
 <section data-s="look"><h3>Appearance</h3>
 <label>Style <select id="style"><option value="honeycrisp">Honeycrisp</option><option value="pastel">Pastel</option><option value="stark">Stark</option></select></label>
@@ -309,12 +310,6 @@ textarea{font:inherit;padding:.5rem .65rem;border:1px solid var(--rule);border-r
 <form id="uf" class="row2"><input id="un" placeholder="Name" required maxlength="40" autocomplete="off"><input id="up" type="password" placeholder="Password (8+ characters)" required minlength="8" autocomplete="new-password"><select id="ur"><option value="viewer">Viewer</option><option value="user">User</option><option value="admin">Admin</option></select><button class="pri">Add user</button></form>
 <span id="uerr" class="err"></span>
 <p class="mute">Admin can change everything. User can edit layouts and apps. Viewer and guest can only look. Accounts that sign in through single sign-on get their role from the identity provider each time.</p></section>
-<section data-s="account" hidden><h3>Account</h3>
-<p>Signed in as <b id="acn"></b> (<span id="acr"></span>)</p>
-<p id="sso-acct" class="mute" hidden>You sign in through <b id="sso-acn"></b>, so your password is managed there.</p>
-<form id="pf" class="row2"><input id="pc" type="password" placeholder="Current password" required autocomplete="current-password"><input id="pn" type="password" placeholder="New password (8+ characters)" required minlength="8" autocomplete="new-password"><button class="pri">Change password</button></form>
-<span id="perr" class="mute"></span>
-<div><button id="so">Sign out</button></div></section>
 <section data-s="fb" hidden><h3>Feedback</h3>
 <p class="mute" style="margin:0">Found a bug or have an idea? This opens a ready-filled issue on GitHub for you to look over and send. You'll need a GitHub account.</p>
 <label>Type <select id="fb-type"><option value="bug">Bug report</option><option value="feature">Feature request</option></select></label>
@@ -357,6 +352,20 @@ textarea{font:inherit;padding:.5rem .65rem;border:1px solid var(--rule);border-r
 <div class="dr" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="od-add" data-t="microsoft">Add Microsoft 365</button><button type="button" class="od-add" data-t="okta">Add Okta</button><button type="button" class="od-add" data-t="keycloak">Add Keycloak</button><button type="button" class="od-add" data-t="authentik">Add Authentik</button><button type="button" class="od-add" data-t="oidc">Add other (OpenID Connect)</button></div>
 <span id="od-err" class="err"></span>
 <div class="dr sf"><button type="button" id="od-x">Cancel</button><button type="button" id="od-save" class="pri">Save</button></div></div></dialog>
+<dialog id="pd"><div class="kb"><h3>Your profile</h3>
+<div class="pr"><i class="av lg" id="pd-av"></i><div class="dr"><button type="button" id="pd-up">Upload picture…</button><button type="button" id="pd-rm">Remove</button></div><input type="file" id="pd-file" accept="image/png,image/jpeg,image/webp" hidden></div>
+<label>Display name <input id="pd-disp" maxlength="60" autocomplete="off"></label>
+<label>Email <input id="pd-mail" type="email" maxlength="254" autocomplete="off"></label>
+<dl><dt>Account name</dt><dd id="pd-name"></dd><dt>Role</dt><dd id="pd-role"></dd></dl>
+<p id="pd-note" class="mute" hidden></p>
+<p class="mute" id="pd-help" style="margin:0">Your account name is what you sign in with and stays as it is. The display name is what Beacon shows for you.</p>
+<span id="pd-msg" class="mute"></span>
+<div class="dr sf"><button type="button" id="pd-x">Close</button><button type="button" id="pd-save" class="pri">Save</button></div></div></dialog>
+<dialog id="pw"><form id="pf" class="kb"><h3>Change password</h3>
+<label>Current password <input id="pc" type="password" required autocomplete="current-password"></label>
+<label>New password <input id="pn" type="password" required minlength="8" autocomplete="new-password" placeholder="8+ characters"></label>
+<span id="perr" class="mute"></span>
+<div class="dr sf"><button type="button" id="pw-x">Close</button><button class="pri">Change password</button></div></form></dialog>
 <dialog id="cd"><div class="kb"><h3 id="cd-t"></h3><div id="cd-b"></div><div class="dr" style="margin-top:.9rem"><button type="button" id="cd-ok" class="pri" autofocus>OK</button></div></div></dialog>
 <dialog id="kd"><div class="kb"><h3>Forget SSH host keys</h3>
 <p class="mute">A forgotten device is trusted again the next time Beacon connects to it, so only do this for devices you reset or replaced, on a network you trust.</p>
@@ -465,7 +474,8 @@ let RANGE = 60;  // minutes shown on the graphs; ranges over a day label the gra
 const lab = ts => new Date(ts * 1000).toLocaleString([], RANGE > 1440 ? {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"} : {hour: "2-digit", minute: "2-digit", second: "2-digit"});
 
 async function api(method, url, body) {
-  const r = await fetch(url, {method, headers: {"Content-Type": "application/json"}, body: body && JSON.stringify(body)});
+  const raw = body instanceof Blob;  // a picture goes as it is, everything else as JSON
+  const r = await fetch(url, {method, headers: {"Content-Type": raw ? body.type : "application/json"}, body: raw ? body : body && JSON.stringify(body)});
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && ME && url !== "/api/login") splash(j.expired ? "You were signed out after a period of inactivity." : "Please sign in to continue.");
   if (!r.ok) throw new Error(j.error || "Request failed");
@@ -1032,8 +1042,7 @@ function enter(u) {
   ["admin", "user", "viewer", "guest"].forEach(r => document.body.classList.toggle("r-" + r, u.role === r));
   $("#edit").hidden = !can(2);
   if (edit && !can(2)) $("#edit").click();
-  $("#who").hidden = !AUTHON; $("#who .av").textContent = u.name[0].toUpperCase();
-  $("#wn").textContent = u.role === "guest" ? "Guest · Sign in" : u.name;
+  $("#who").hidden = !AUTHON; paintMe();
   SORT = readSort(u.name); $("#um").hidden = true; lastAct = Date.now();
   start();
 }
@@ -1107,18 +1116,21 @@ $("#sf").onsubmit = async e => {
 $("#lg").onclick = async () => {
   try { await api("POST", "/api/login", {guest: true}); const m = await api("GET", "/api/me"); readMe(m); enter(m.user); } catch (x) { $("#lerr").textContent = x.message; }
 };
-$("#who").onclick = () => {  // your name opens a small menu with Sign out; Settings stays its own button
+$("#who").onclick = () => {  // your name opens a small menu: your profile, your password, Sign out. Settings stays its own button
   if (ME.role === "guest") return signOut();
   const m = $("#um"); m.hidden = !m.hidden; $("#who").setAttribute("aria-expanded", !m.hidden);
-  $("#umn").textContent = ME.name; $("#umr").textContent = ME.role;
+  paintAv($("#um-who .av"), ME); $("#umn").textContent = shown(ME); $("#umr").textContent = ME.role;
+  $("#um-pw").hidden = !!ME.sso;  // a password is managed at the provider
 };
 $("#umo").onclick = () => { $("#um").hidden = true; signOut(); };
+$("#um-prof").onclick = () => { $("#um").hidden = true; openProfile(); };
+$("#um-pw").onclick = () => { $("#um").hidden = true; $("#pf").reset(); note("#perr", ""); $("#pw").showModal(); };
+$("#pw-x").onclick = () => $("#pw").close();
 document.addEventListener("click", e => { if (!$("#um").hidden && !e.target.closest(".uw")) $("#um").hidden = true; });
 document.addEventListener("keydown", e => { if (e.key === "Escape") $("#um").hidden = true; });
-$("#so").onclick = signOut;
 
 // settings dialog
-const clearNotes = () => ["mmsg", "umsg", "ud-err", "imsg", "amsg", "hkmsg", "kerr", "bmsg", "nmsg", "ndmsg", "nd-err", "sso-umsg", "sso-msg", "od-err", "perr", "uerr", "fb-msg", "st-msg"].forEach(i => note("#" + i, ""));
+const clearNotes = () => ["mmsg", "umsg", "ud-err", "imsg", "amsg", "hkmsg", "kerr", "bmsg", "nmsg", "ndmsg", "nd-err", "pd-msg", "sso-umsg", "sso-msg", "od-err", "perr", "uerr", "fb-msg", "st-msg"].forEach(i => note("#" + i, ""));
 function showSec(s) {
   clearNotes();
   $("#sd").querySelectorAll("[data-s]").forEach(e => e.tagName === "SECTION" ? e.hidden = e.dataset.s !== s : e.setAttribute("aria-current", e.dataset.s === s));
@@ -1131,10 +1143,9 @@ function showSec(s) {
   if (s === "about" && can(3)) loadStorage();
   if (s === "sec") { $("#idle").value = IDLE; note("#imsg", ""); api("GET", "/api/security").then(r => { $("#att").value = r.max_attempts; }).catch(() => {}); }
   if (s === "brand") fillBrand();
-  if (s === "account") { $("#acn").textContent = ME.name; $("#acr").textContent = ME.role; $("#pf").hidden = !!ME.sso; $("#sso-acct").hidden = !ME.sso; $("#sso-acn").textContent = ME.sso || ""; }
 }
 function openSettings(s = "look") {
-  $("#sn").querySelectorAll("button").forEach(b => b.hidden = b.dataset.r === "3" ? !can(3) : b.dataset.r === "acct" ? !ME || ME.role === "guest" || !AUTHON : b.dataset.r === "ng" ? !ME || ME.role === "guest" : false);
+  $("#sn").querySelectorAll("button").forEach(b => b.hidden = b.dataset.r === "3" ? !can(3) : b.dataset.r === "ng" ? !ME || ME.role === "guest" : false);
   showSec($("#sn button[data-s=" + s + "]").hidden ? "look" : s); $("#sd").showModal();
 }
 $("#sb").onclick = () => openSettings();
@@ -1422,6 +1433,44 @@ function ssoError() {
   try { return decodeURIComponent(v[1]); } catch { return "Single sign-on failed."; }
 }
 
+// Your account: a display name, an email and a picture next to the account name you sign in with. Accounts that sign in through single sign-on get all three from the provider at every sign-in, so for them this is read-only.
+const shown = u => u.display || u.name;
+const initial = u => ((shown(u) || "?").trim()[0] || "?").toUpperCase();
+function paintAv(el, u) { el.innerHTML = u.avatar ? `<img alt="" src="/api/avatar/${encodeURIComponent(u.name)}?v=${Number(u.avatar)}">` : esc(initial(u)); }
+function paintMe() { paintAv($("#who .av"), ME); $("#wn").textContent = ME.role === "guest" ? "Guest · Sign in" : shown(ME); }
+function openProfile() {
+  const lock = !!ME.sso;
+  paintAv($("#pd-av"), ME); $("#pd-disp").value = ME.display || ""; $("#pd-disp").placeholder = ME.name; $("#pd-mail").value = ME.email || "";
+  $("#pd-name").textContent = ME.name; $("#pd-role").textContent = ME.role; note("#pd-msg", "");
+  $("#pd-disp").readOnly = $("#pd-mail").readOnly = lock;
+  $("#pd-up").hidden = $("#pd-save").hidden = lock; $("#pd-rm").hidden = lock || !ME.avatar; $("#pd-help").hidden = lock;
+  $("#pd-note").hidden = !lock; $("#pd-note").textContent = lock ? `Your name, email and picture come from ${ME.sso} and are updated each time you sign in, so they can't be changed here.` : "";
+  $("#pd").showModal();
+}
+async function squarePicture(file) {  // a 256-pixel square copy: small to upload, and none of the original's hidden data goes along
+  const bmp = await createImageBitmap(file), side = Math.min(bmp.width, bmp.height), c = document.createElement("canvas");
+  c.width = c.height = 256;
+  c.getContext("2d").drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 256, 256);
+  const blob = await new Promise(r => c.toBlob(r, "image/webp", .9));
+  return blob && blob.type === "image/webp" ? blob : new Promise(r => c.toBlob(r, "image/png"));
+}
+const meChanged = u => { ME = u; paintMe(); paintAv($("#pd-av"), ME); $("#pd-rm").hidden = !ME.avatar || !!ME.sso; };
+$("#pd-up").onclick = () => $("#pd-file").click();
+$("#pd-file").onchange = async () => {
+  const f = $("#pd-file").files[0]; $("#pd-file").value = "";
+  if (!f) return;
+  try {
+    const blob = await squarePicture(f).catch(() => { throw new Error("That doesn't look like a picture."); });
+    meChanged((await api("POST", "/api/me/avatar", blob)).user); note("#pd-msg", "Picture saved.");
+  } catch (x) { note("#pd-msg", x.message); }
+};
+$("#pd-rm").onclick = async () => { try { meChanged((await api("DELETE", "/api/me/avatar")).user); note("#pd-msg", "Picture removed."); } catch (x) { note("#pd-msg", x.message); } };
+$("#pd-save").onclick = async () => {
+  try { meChanged((await api("PUT", "/api/me/profile", {display: $("#pd-disp").value, email: $("#pd-mail").value})).user); note("#pd-msg", "Saved."); }
+  catch (x) { note("#pd-msg", x.message); }
+};
+$("#pd-x").onclick = () => $("#pd").close();
+
 const bytes = n => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(1) + " MB" : (n / 1073741824).toFixed(2) + " GB";
 async function loadStorage() {
   try {
@@ -1476,7 +1525,7 @@ async function loadUsers() {
   try {
     const r = await api("GET", "/api/users");
     $("#guestOn").checked = r.guest;
-    $("#ulist").innerHTML = r.users.map(u => u.sso ? `<div class="ur" data-n="${esc(u.name)}"><b>${esc(u.name)}</b><span class="mute">${esc(u.role)}, signs in through ${esc(u.sso)}</span><span></span><span></span><button class="del">Delete</button></div>` : `<div class="ur" data-n="${esc(u.name)}"><b>${esc(u.name)}</b><select class="rl">${["viewer", "user", "admin"].map(x => `<option${x === u.role ? " selected" : ""}>${x}</option>`).join("")}</select><input class="np" type="password" placeholder="New password" autocomplete="new-password"><button class="setp">Set</button><button class="del">Delete</button></div>`).join("");
+    $("#ulist").innerHTML = r.users.map(u => u.sso ? `<div class="ur" data-n="${esc(u.name)}"><span><b>${esc(u.name)}</b>${u.display && u.display !== u.name ? ` <small class="mute">${esc(u.display)}</small>` : ""}</span><span class="mute">${esc(u.role)}, signs in through ${esc(u.sso)}</span><span></span><span></span><button class="del">Delete</button></div>` : `<div class="ur" data-n="${esc(u.name)}"><span><b>${esc(u.name)}</b>${u.display && u.display !== u.name ? ` <small class="mute">${esc(u.display)}</small>` : ""}</span><select class="rl">${["viewer", "user", "admin"].map(x => `<option${x === u.role ? " selected" : ""}>${x}</option>`).join("")}</select><input class="np" type="password" placeholder="New password" autocomplete="new-password"><button class="setp">Set</button><button class="del">Delete</button></div>`).join("");
   } catch (x) { note("#uerr", x.message); }
 }
 const uapi = (method, name, body) => api(method, "/api/users" + (name ? "/" + encodeURIComponent(name) : ""), body).then(() => { note("#uerr", ""); loadUsers(); }).catch(x => note("#uerr", x.message));

@@ -96,7 +96,7 @@ with c.session_transaction() as sess: pending = dict(sess.get("sso") or {})
 chk("the sign-in in progress is kept in this browser's own signed session cookie, not in memory on the server", (pending.get("s") == q["state"], pending.get("p") == ids["Keycloak"], "HttpOnly" in ck, "SameSite=Lax" in ck, hasattr(m, "SSO_PENDING")), (True, True, True, True, False))
 chk("extra scopes are asked for", urllib.parse.parse_qs(urllib.parse.urlsplit(anon().get(f"/api/sso/{ids['Authentik']}/login").headers["Location"]).query)["scope"][0], "openid profile email extra_scope")
 r = c.get(idp.authorize(r.headers["Location"], KC_ISS, claims={"email": "alice@home.lan", "name": "Alice Adams", "realm_access": {"roles": ["beacon-admin", "other"]}}, sub="kc-alice"))
-chk("coming back signs the person in", (r.status_code, r.headers["Location"], err(r), me(c)), (302, "/", "", {"name": "Alice Adams", "role": "admin", "sso": "Keycloak"}))
+chk("coming back signs the person in, with the name and email the provider gave", (r.status_code, r.headers["Location"], err(r), me(c)), (302, "/", "", {"name": "Alice Adams", "role": "admin", "sso": "Keycloak", "display": "Alice Adams", "email": "alice@home.lan", "avatar": 0}))
 u = users()["Alice Adams"]
 chk("their account is their own: tied to the provider, with the email, and no password", (u["sso"], u["email"], u["hash"].startswith("!"), u["role"]), ({"p": ids["Keycloak"], "s": "kc-alice", "n": "Keycloak"}, "alice@home.lan", True, "admin"))
 chk("a nested claim such as realm_access.roles is understood", me(c)["role"], "admin")
@@ -137,14 +137,14 @@ rr = c.get(code_url); chk("but only when it is about the same person", (me(c), "
 idp.methods = ["client_secret_basic"]; m.SSO_DOCS.clear(); c = anon(); go(c, ids["Okta"], OK_ISS, claims={"email": "basic@home.lan", "name": "Basic Auth"}, sub="ok-basic"); chk("a provider that wants the secret in a header gets it there", (me(c) or {}).get("name"), "Basic Auth"); idp.methods = None; m.SSO_DOCS.clear()
 
 print("== Microsoft 365 ==", file=REAL)
-chk("sign-in is v2.0, tenant by name, with the response mode Microsoft expects", (lambda q_: (q_["response_mode"], q_["scope"]))({k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(anon().get(f"/api/sso/{ids['Microsoft 365']}/login").headers["Location"]).query).items()}), ("query", "openid profile email"))
+chk("sign-in is v2.0, tenant by name, with the response mode Microsoft expects", (lambda q_: (q_["response_mode"], q_["scope"]))({k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(anon().get(f"/api/sso/{ids['Microsoft 365']}/login").headers["Location"]).query).items()}), ("query", "openid profile email User.Read"))
 c = anon(); go(c, ids["Microsoft 365"], MS_ISS, claims={"name": "Maria Müller", "preferred_username": "maria@contoso.onmicrosoft.com", "oid": "oid-1", "tid": GUID, "roles": ["Beacon.Admin"]}, sub="ms-maria")
-chk("an app role makes an admin, and the sign-in name stands in for the missing email claim", (me(c), users()["Maria Müller"]["email"]), ({"name": "Maria Müller", "role": "admin", "sso": "Microsoft 365"}, "maria@contoso.onmicrosoft.com"))
+chk("an app role makes an admin, and the sign-in name stands in for the missing email claim", (me(c), users()["Maria Müller"]["email"]), ({"name": "Maria Müller", "role": "admin", "sso": "Microsoft 365", "display": "Maria Müller", "email": "maria@contoso.onmicrosoft.com", "avatar": 0}, "maria@contoso.onmicrosoft.com"))
 c = anon(); go(c, ids["Microsoft 365"], MS_ISS, claims={"name": "Max", "preferred_username": "max@contoso.com", "email": "max@contoso.com"}, sub="ms-max"); chk("no role is just the default role", me(c)["role"], "viewer")
 c = anon(); r = go(c, ids["Microsoft 365"], f"{idp.base}/ms/99999999-9999-9999-9999-999999999999/v2.0", claims={"name": "Other Tenant"}, sub="ms-o")
 chk("a token from another tenant is refused", (me(c), "different issuer" in err(r)), (None, True))
 put(providers=keep("Keycloak", "Authentik", "Okta", "Microsoft 365", **{"Microsoft 365": {"claim": "groups", "admins": "g-admin"}}))
-chk("asking for groups adds the scope that lets Beacon fall back on Microsoft Graph", urllib.parse.parse_qs(urllib.parse.urlsplit(anon().get(f"/api/sso/{ids['Microsoft 365']}/login").headers["Location"]).query)["scope"][0], "openid profile email User.Read")
+chk("Microsoft always asks for User.Read, which is how the picture (and, for too many groups, the group list) comes from Microsoft Graph", urllib.parse.parse_qs(urllib.parse.urlsplit(anon().get(f"/api/sso/{ids['Microsoft 365']}/login").headers["Location"]).query)["scope"][0], "openid profile email User.Read")
 c = anon(); go(c, ids["Microsoft 365"], MS_ISS, claims={"name": "Gina", "groups": ["g-admin", "g-2"]}, sub="ms-gina"); chk("groups in the token work", me(c)["role"], "admin")
 idp.graph = ["g-admin"]; n = idp.log.count("/graph/me/getMemberObjects"); c = anon()
 go(c, ids["Microsoft 365"], MS_ISS, claims={"name": "Gus", "_claim_names": {"groups": "src1"}, "_claim_sources": {"src1": {"endpoint": "https://graph.windows.net/..."}}}, sub="ms-gus")
@@ -211,5 +211,54 @@ chk("a provider that can't be reached is tried once, then not again for a while,
 m.SSO_BAD.clear(); anon().get(f"/api/sso/{did}/login"); chk("(it is tried again after that)", len(calls), 2); m.sso_call = orig
 c = anon(); go(c, ids["Keycloak"], KC_ISS, claims={"name": "Eve\u202eNom\x07 <b>x</b>\n\tY"}, sub="kc-ctl")
 chk("control and direction-changing characters never reach an account name", (me(c) or {}).get("name"), "EveNom <b>x</b> Y")
+
+print("== name, email and picture from the provider ==", file=REAL)
+from http.server import BaseHTTPRequestHandler as _H, HTTPServer as _S
+HITS = []
+class Canary(_H):  # somewhere Beacon must never go
+    def log_message(self, *a): pass
+    def do_GET(self): HITS.append(self.path); self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+canary = _S(("127.0.0.1", 0), Canary); threading.Thread(target=canary.serve_forever, daemon=True).start(); idp.canary = f"http://127.0.0.1:{canary.server_port}/landed"
+PNG = idp.pic; data_uri = lambda b, t="png": f"data:image/{t};base64," + base64.b64encode(b).decode()
+put(providers=keep("Keycloak", "Authentik", "Okta", "Microsoft 365", Keycloak={"enabled": True}))
+def signin(claims, sub="pia", pid="Keycloak", iss=KC_ISS, c=None):
+    c = c or anon(); go(c, ids[pid], iss, claims=claims, sub=sub); return c
+c = signin({"name": "Pia Provider", "email": "pia@home.lan", "picture": data_uri(PNG)}); u = me(c); name = u["name"]
+chk("the display name, email and picture all come from the provider", (u["display"], u["email"], u["avatar"] > 0, c.get(f"/api/avatar/{name}").data == PNG, c.get(f"/api/avatar/{name}").headers["Content-Type"]), ("Pia Provider", "pia@home.lan", True, True, "image/png"))
+r = c.put("/api/me/profile", json={"display": "Mine now"}); r2 = c.post("/api/me/avatar", data=PNG, content_type="image/png"); r3 = c.delete("/api/me/avatar")
+chk("and can't be changed here, whoever asks, with a message that says why", ([r.status_code, r2.status_code, r3.status_code], "Keycloak" in r.get_json()["error"], me(c)["display"]), ([403, 403, 403], True, "Pia Provider"))
+chk("(the same for the picture upload and removal)", ("can't be changed here" in r2.get_json()["error"] and "can't be changed here" in r3.get_json()["error"], c.get(f"/api/avatar/{name}").status_code), (True, 200))
+chk("the users list shows the provider's name for an admin, as signing in through it", [(x["name"], x["display"], x["sso"]) for x in a.get("/api/users").get_json()["users"] if x["name"] == name], [(name, "Pia Provider", "Keycloak")])
+c = signin({"name": "Pia P. Provider", "email": "pia.new@home.lan", "picture": data_uri(PNG)})
+chk("it follows the provider at the next sign-in, while the account name stays", (me(c)["name"], me(c)["display"], me(c)["email"], me(c)["avatar"] > 0), (name, "Pia P. Provider", "pia.new@home.lan", True))
+av = me(c)["avatar"]
+c = signin({"name": "Pia P. Provider"})
+chk("and when the provider has no email or picture any more, neither does the account", (me(c)["email"], me(c)["avatar"], c.get(f"/api/avatar/{name}").status_code, os.path.exists(os.path.join(DATA, "avatars")) and os.listdir(os.path.join(DATA, "avatars"))), ("", 0, 404, []))
+c = signin({"name": "Pia P. Provider", "picture": idp.base + "/pic.png"})
+chk("a picture at an address on the provider's own host is fetched", (me(c)["avatar"] > 0, c.get(f"/api/avatar/{name}").data == PNG), (True, True))
+av = me(c)["avatar"]; time.sleep(.01)
+c = signin({"name": "Pia P. Provider", "picture": idp.base + "/pic-500.png"})
+chk("if fetching it fails, the picture is left as it was", (me(c)["avatar"], c.get(f"/api/avatar/{name}").data == PNG), (av, True))
+c = signin({"name": "Pia P. Provider", "picture": idp.base + "/pic-big.png"}); chk("so is one that is too big", me(c)["avatar"], av)
+c = signin({"name": "Pia P. Provider", "picture": idp.base + "/pic-redirect.png"})
+chk("a redirect to somewhere else is never followed", (me(c)["avatar"], HITS), (av, []))
+c = signin({"name": "Pia P. Provider", "picture": idp.canary.replace("/landed", "/direct.png")})
+chk("an address on any other host over plain http isn't fetched, and the picture goes", (HITS, me(c)["avatar"]), ([], 0))
+av = me(signin({"name": "Pia P. Provider", "picture": data_uri(PNG)}))["avatar"]
+for label, url in (("https to localhost", "https://localhost:1/x.png"), ("the cloud metadata address", "http://169.254.169.254/latest/meta-data/"), ("an address with a password in it", "https://user:pw@example.com/x.png"), ("a file", "file:///etc/passwd"), ("a made-up scheme", "gopher://example.com/x")):
+    c = signin({"name": "Pia P. Provider", "picture": url}); chk(f"{label} isn't fetched, and doesn't break the sign-in", (me(c)["name"], me(c)["avatar"], HITS), (name, 0, [])); signin({"name": "Pia P. Provider", "picture": data_uri(PNG)})
+c = signin({"name": "Pia P. Provider", "picture": idp.base + "/not-an-image"}); chk("something that isn't an image is not kept", me(c)["avatar"], 0); signin({"name": "Pia P. Provider", "picture": data_uri(PNG)})
+chk("SVG, which can carry scripts, is not accepted", (me(signin({"name": "Pia P. Provider", "picture": data_uri(b"<svg><script>1</script></svg>", "svg+xml")}))["avatar"], me(signin({"name": "Pia P. Provider", "picture": "data:image/png;base64,@@@"}))["avatar"]), (0, 0))
+chk("a claim that isn't text is ignored", me(signin({"name": "Pia P. Provider", "picture": {"x": 1}, "email": ["a@b.cd"]}))["avatar"], 0)
+c = signin({"name": "Odd\u202e Na\x07me <i>x</i>", "email": "odd@home.lan"}, sub="odd"); chk("names from the provider are cleaned like any other", me(c)["display"], "Odd Name <i>x</i>")
+idp.photo = b"\xff\xd8\xff\xe0" + b"\x00" * 30; c = signin({"name": "Mia Microsoft", "preferred_username": "mia@contoso.com"}, sub="ms-mia", pid="Microsoft 365", iss=MS_ISS); mn = me(c)["name"]
+chk("a Microsoft account's picture comes from Microsoft Graph, with the sign-in's access token", (me(c)["display"], me(c)["avatar"] > 0, c.get(f"/api/avatar/{mn}").headers["Content-Type"], c.get(f"/api/avatar/{mn}").data == idp.photo), ("Mia Microsoft", True, "image/jpeg", True))
+av = me(c)["avatar"]; idp.photo = "fail"; c = signin({"name": "Mia Microsoft"}, sub="ms-mia", pid="Microsoft 365", iss=MS_ISS)
+chk("if Graph errors, it is kept", me(c)["avatar"], av)
+idp.photo = None; c = signin({"name": "Mia Microsoft"}, sub="ms-mia", pid="Microsoft 365", iss=MS_ISS)
+chk("and if Microsoft has no photo for them, they have none here", (me(c)["avatar"], c.get(f"/api/avatar/{mn}").status_code), (0, 404))
+chk("a profile edit by a Microsoft account is refused too", (c.put("/api/me/profile", json={"display": "x"}).status_code, "Microsoft 365" in c.put("/api/me/profile", json={"display": "x"}).get_json()["error"]), (403, True))
+before = set(os.listdir(os.path.join(DATA, "avatars"))) if os.path.isdir(os.path.join(DATA, "avatars")) else set()
+chk("deleting an SSO account deletes its picture too", (a.delete(f"/api/users/{name}").status_code, set(os.listdir(os.path.join(DATA, "avatars"))) < before or not before), (200, True))
 sys.stdout = REAL
 print(f"{bad[0] - bad[1]}/{bad[0]} passed"); sys.exit(1 if bad[1] else 0)
