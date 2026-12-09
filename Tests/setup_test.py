@@ -20,7 +20,7 @@ chk("bad email refused", S(c.post("/api/setup", json={"name": "me", "email": "no
 chk("short password refused", S(c.post("/api/setup", json={"email": "a@b.co", "password": "short"})), 400); chk("still waiting after refusals", m.users(), [])
 chk("setup succeeds", S(c.post("/api/setup", json={"name": "matt", "email": "matt@example.com", "password": "longenough"})), 200)
 u = m.users(); chk("one admin with email and a hashed password", (len(u), u[0]["name"], u[0]["role"], u[0]["email"], "longenough" in u[0]["hash"]), (1, "matt", "admin", "matt@example.com", False))
-chk("signed in straight away", (c.get("/api/me").get_json()["user"], c.get("/api/me").get_json()["setup"], S(c.get("/api/data"))), ({"name": "matt", "role": "admin"}, False, 200))
+chk("signed in straight away", (c.get("/api/me").get_json()["user"], c.get("/api/me").get_json()["setup"], S(c.get("/api/data"))), ({"name": "matt", "role": "admin", "display": "", "email": "matt@example.com", "avatar": 0}, False, 200))
 chk("email shown to admins in the user list", c.get("/api/users").get_json()["users"][0]["email"], "matt@example.com")
 print("== closed afterwards ==")
 other = m.app.test_client(); chk("a second setup is refused", S(other.post("/api/setup", json={"name": "x", "email": "x@y.co", "password": "longenough"})), 403); chk("still one user", len(m.users()), 1)

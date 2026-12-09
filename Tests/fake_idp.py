@@ -17,6 +17,7 @@ class IdP:  # a small OpenID Connect provider
     def __init__(s):
         s.keys, s.secret, s.methods, s.codes, s.userinfo, s.graph, s.graph_fail, s.token_fail, s.log = {"k1": make_key("k1")}, "s3cret", None, {}, {}, [], False, None, []
         s.evil = make_key("k1")  # same name, different key
+        s.pic, s.photo, s.canary = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40, None, ""  # a picture to serve; Microsoft Graph's photo (None: has none, "fail": errors); an address that must never be fetched
         s.person = {}  # what /authorize signs in as: {"iss": ..., "claims": {...}, "sub": ..., plus any option of issue()}
         s.srv = ThreadingHTTPServer(("127.0.0.1", 0), s.handler()); s.base = f"http://127.0.0.1:{s.srv.server_port}"
         threading.Thread(target=s.srv.serve_forever, daemon=True).start()
@@ -26,8 +27,19 @@ class IdP:  # a small OpenID Connect provider
             def log_message(self, *a): pass
             def reply(self, code, obj):
                 b = json.dumps(obj).encode(); self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+            def raw(self, code, body, ctype):
+                self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
             def do_GET(self):
                 p = urllib.parse.urlsplit(self.path).path; idp.log.append(p); tail = "/.well-known/openid-configuration"
+                if p == "/pic.png": return self.raw(200, idp.pic, "image/png")
+                if p == "/pic-500.png": return self.raw(500, b"nope", "text/plain")
+                if p == "/pic-big.png": return self.raw(200, idp.pic + b"\x00" * 500_000, "image/png")
+                if p == "/not-an-image": return self.raw(200, b"hello there", "image/png")
+                if p == "/pic-redirect.png": self.send_response(302); self.send_header("Location", idp.canary); self.end_headers(); return
+                if p == "/graph/me/photo/$value":
+                    if not self.headers.get("Authorization", "").startswith("Bearer at-"): return self.reply(401, {"error": {"code": "InvalidAuthenticationToken"}})
+                    if idp.photo == "fail": return self.reply(500, {"error": {"code": "generalException"}})
+                    return self.raw(200, idp.photo, "image/jpeg") if idp.photo else self.reply(404, {"error": {"code": "ImageNotFound", "message": "The photo wasn't found."}})
                 if p.endswith(tail):
                     pre = p[:-len(tail)]
                     if pre == "/missing": return self.reply(404, {})

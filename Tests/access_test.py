@@ -21,8 +21,8 @@ def chk(label, got, want):
 EXPECTED = {
     ("GET", "/"): "open", ("GET", "/healthz"): "open", ("GET", "/api/me"): "open", ("GET", "/api/brand"): "open", ("POST", "/api/login"): "open", ("POST", "/api/setup"): "open",
     ("GET", "/api/sso/providers"): "open", ("GET", "/api/sso/<pid>/login"): "open", ("GET", "/api/sso/<pid>/callback"): "open",
-    ("GET", "/api/dash"): 1, ("GET", "/api/data"): 1, ("GET", "/api/icon"): 1, ("GET", "/api/servers"): 1, ("GET", "/vendor/<path:name>"): 1, ("POST", "/api/logout"): 1, ("POST", "/api/me/password"): 1, ("POST", "/api/activity"): 1,
-    ("PUT", "/api/dash"): 2, ("POST", "/api/icon/resolve"): 2,
+    ("GET", "/api/dash"): 1, ("GET", "/api/data"): 1, ("GET", "/api/icon"): 1, ("GET", "/api/appicon/<aid>"): 1, ("GET", "/api/servers"): 1, ("GET", "/vendor/<path:name>"): 1, ("POST", "/api/logout"): 1, ("POST", "/api/me/password"): 1, ("POST", "/api/activity"): 1, ("PUT", "/api/me/profile"): 1, ("POST", "/api/me/avatar"): 1, ("DELETE", "/api/me/avatar"): 1, ("GET", "/api/avatar/<path:name>"): 1,
+    ("PUT", "/api/dash"): 2, ("POST", "/api/icon/resolve"): 2, ("POST", "/api/appicon/<aid>"): 2, ("DELETE", "/api/appicon/<aid>"): 2,
     ("POST", "/api/<kind>"): 3, ("PUT", "/api/<kind>/<path:old>"): 3, ("DELETE", "/api/<kind>/<path:name>"): 3, ("PUT", "/api/brand"): 3, ("GET", "/api/hostkeys"): 3, ("POST", "/api/hostkeys/forget"): 3,
     ("GET", "/api/notify"): 3, ("PUT", "/api/notify"): 3, ("POST", "/api/notify/test"): 3, ("GET", "/api/security"): 3, ("POST", "/api/settings"): 3,
     ("GET", "/api/sso"): 3, ("PUT", "/api/sso"): 3, ("POST", "/api/sso/test"): 3, ("GET", "/api/storage"): 3, ("POST", "/api/storage/purge"): 3,
@@ -44,7 +44,7 @@ for meth, rule in rules:
     r = anon.open(url, method=meth, json={}); asked = (r.get_json(silent=True) or {}).get("error") == "Please sign in."
     if (want == "open") == asked: wrong["anon"].append((meth, rule, r.status_code))
     for who, c, level in (("viewer", viewer, 1), ("user", user, 2), ("admin", admin, 3)):
-        if want == "open": continue
+        if want == "open" or (meth, rule) == ("GET", "/api/avatar/<path:name>"): continue  # (that one checks whose picture it is itself: profile_test.py)
         r = c.open(url, method=meth, json={}); denied = r.status_code in (401, 403)
         if denied == (level >= want): wrong[who].append((meth, rule, r.status_code))
 chk("not signed in: only the open routes answer", wrong["anon"], [])

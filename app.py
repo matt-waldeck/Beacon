@@ -1,4 +1,4 @@
-import base64, functools, hashlib, json, os, queue, re, secrets, shutil, smtplib, socket, sqlite3, ssl, subprocess, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
+import base64, functools, hashlib, ipaddress, json, os, queue, re, secrets, shutil, smtplib, socket, sqlite3, ssl, subprocess, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from email.message import EmailMessage
@@ -11,7 +11,6 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 DATA = os.environ.get("DATA_DIR", "/data")
 VERSION = "1.1.0"
-DEFAULT_REPO = os.environ.get("GITHUB_REPO") or "matt-waldeck/beacon"  # where the Feedback page sends people
 CFG, SET, DB, DEV, SRV, UNIF = (os.path.join(DATA, n) for n in ("config.json", "settings.json", "stats.db", "devices.json", "servers.json", "unifi.json"))
 # Read-only /proc reads work on every UniFi device; mca-dump adds model/firmware/client count where present.
 CMD = "for f in uptime loadavg meminfo stat net/dev; do echo @@$f; cat /proc/$f; done; echo @@mca; mca-dump 2>/dev/null"
@@ -112,7 +111,7 @@ def whole(v, default, lo, hi):  # a hand-edited or damaged setting falls back to
 def conf():
     s = read_json(SET, {})
     s = s if isinstance(s, dict) else {}
-    return {"interval": whole(s.get("interval", cfg().get("interval", 30)), 30, 5, 3600), "server_interval": whole(s.get("server_interval", 15), 15, 5, 3600), "guest": bool(s.get("guest", False)), "idle_minutes": whole(s.get("idle_minutes", 10), 10, 0, 1440), "max_attempts": whole(s.get("max_attempts", 5), 5, 1, 20), "repo": str(s.get("repo", "")), "retention_days": s.get("retention_days"), "icon_source": s.get("icon_source") if s.get("icon_source") in ICON_SOURCES else DEFAULT_ICONS}
+    return {"interval": whole(s.get("interval", cfg().get("interval", 30)), 30, 5, 3600), "server_interval": whole(s.get("server_interval", 15), 15, 5, 3600), "guest": bool(s.get("guest", False)), "idle_minutes": whole(s.get("idle_minutes", 10), 10, 0, 1440), "max_attempts": whole(s.get("max_attempts", 5), 5, 1, 20), "retention_days": s.get("retention_days"), "icon_source": s.get("icon_source") if s.get("icon_source") in ICON_SOURCES else DEFAULT_ICONS}
 
 
 def interval():
@@ -150,6 +149,8 @@ def migrate():
 def save_sample(name, r, notify=True):  # notify=False: the controller is to blame, and it gets its own message
     sql("INSERT INTO samples (dev, ts, data, " + ", ".join("m_" + k for k in METRICS) + ") VALUES (?,?,?," + ",".join("?" * len(METRICS)) + ")",
         (name, r["ts"], json.dumps(r), *(r.get(k) for k in METRICS)))
+    if isinstance(r.get("kind"), str):
+        KINDS[name] = r["kind"]
     if notify:
         watch("device", name, "error" not in r, r.get("error", ""))
 
@@ -225,11 +226,26 @@ def ssh_run(d):
         c.close()
 
 
+KINDS = {}  # device name -> "ap" | "switch" | "gateway" | "" (what the latest sample said it is), so the Type filter still works while a device is down
+
+
+def dev_kind(model, feats=None):  # "ap", "switch", "gateway" or "" (unknown): from the model name, which both the API and mca-dump report, else from the controller's feature list
+    m = re.sub(r"[^A-Z0-9]", "", str(model or "").upper())
+    if m.startswith(("UDM", "UDR", "UDW", "UXG", "UCG", "UGW", "USG")):
+        return "gateway"
+    if m.startswith("US"):
+        return "switch"
+    if m.startswith(("UAP", "UAL", "UAE", "U5", "U6", "U7", "U8", "UWB", "E7", "BZ")):
+        return "ap"
+    feats = feats if isinstance(feats, list) else []
+    return "ap" if "accessPoint" in feats else "switch" if "switching" in feats else ""
+
+
 def mca(raw):  # what mca-dump adds: model, firmware, AP client counts by band, PoE draw. Any odd shape just means fewer extras.
     r = {}
     try:
         m = json.loads(raw)
-        r.update(model=m.get("model"), version=m.get("version"))
+        r.update(model=m.get("model"), version=m.get("version"), kind=dev_kind(m.get("model")))
         if "vap_table" in m:  # APs only
             r["clients"] = sum(v.get("num_sta", 0) for v in m["vap_table"])
             bands = {}
@@ -466,7 +482,7 @@ def api_sample(x, st):
         except (TypeError, ValueError, OverflowError):
             return None
     return {"ts": now, "uptime": num(st.get("uptimeSec"), 0), "load": num(st.get("loadAverage1Min"), 2), "mem": num(st.get("memoryUtilizationPct")), "cpu": num(st.get("cpuUtilizationPct")),
-            "rx": num(up.get("rxRateBps") and num(up["rxRateBps"], 6) * RATE_MUL, 0), "tx": num(up.get("txRateBps") and num(up["txRateBps"], 6) * RATE_MUL, 0), "model": x.get("model"), "version": x.get("firmwareVersion")}
+            "rx": num(up.get("rxRateBps") and num(up["rxRateBps"], 6) * RATE_MUL, 0), "tx": num(up.get("txRateBps") and num(up["txRateBps"], 6) * RATE_MUL, 0), "model": x.get("model"), "version": x.get("firmwareVersion"), "kind": dev_kind(x.get("model"), x.get("features"))}
 
 
 def poll_unifi(devs, ex):  # saves a sample for every device a site knows about and returns the rest, which are polled over SSH
@@ -649,7 +665,7 @@ def data():
             series = [json.loads(r[0]) for r in rows]
             step = max(1, len(series) // 300)  # downsample, always keeping the newest sample
             series = series[::-1][::step][::-1]
-        out.append({"name": d["name"], "host": d["host"], "site": names.get(API_NAMES.get(d["name"])), "series": series})  # site: the one that answered for it last, none when it is polled over SSH
+        out.append({"name": d["name"], "host": d["host"], "site": names.get(API_NAMES.get(d["name"])), "kind": KINDS.get(d["name"], ""), "series": series})  # site: the one that answered for it last, none when it is polled over SSH
     return jsonify(interval=interval(), server_interval=conf()["server_interval"], version=VERSION, retention_days=retention(), sites=list(names.values()) if len(names) > 1 else [], devices=out)
 
 
@@ -678,15 +694,10 @@ def set_settings():
         if k != s["icon_source"]:
             s["icon_source"] = k
             clear_icons()
-    if "repo" in j:  # the GitHub repository the Feedback page opens issues on; blank = the default
-        r = str(j["repo"]).strip()
-        if r and not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", r):
-            return bad("Use the form owner/name, for example matt-waldeck/beacon.")
-        s["repo"] = r
     write_json(SET, s)
     wake.set()
     swake.set()
-    return jsonify({**s, "repo": s["repo"] or DEFAULT_REPO})
+    return jsonify(s)
 
 
 HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:-]{0,251}$")
@@ -790,7 +801,7 @@ def who():
                 session.clear()
                 g.expired = True
                 return None
-            return {"name": n, "role": u["role"], **({"sso": u["sso"].get("n", "")} if isinstance(u.get("sso"), dict) else {})}
+            return {"name": n, "role": u["role"], "display": u.get("display", ""), "email": u.get("email", ""), "avatar": (u.get("avatar") or {}).get("v", 0), **({"sso": u["sso"].get("n", "")} if isinstance(u.get("sso"), dict) else {})}
         session.clear()
     if session.get("g") and conf()["guest"]:
         return {"name": "Guest", "role": "guest"}
@@ -811,7 +822,7 @@ def guard():
     if not me:
         exp = bool(g.get("expired"))
         return jsonify(error="You were signed out after a period of inactivity." if exp else "Please sign in.", expired=exp), 401
-    need = 1 if p in ("/api/logout", "/api/me/password", "/api/activity") or (m == "GET" and p not in ADMIN_GET) else 2 if (m, p) in (("PUT", "/api/dash"), ("POST", "/api/icon/resolve")) else 3
+    need = 1 if p in ("/api/logout", "/api/me/password", "/api/me/profile", "/api/me/avatar", "/api/activity") or (m == "GET" and p not in ADMIN_GET) else 2 if (m, p) in (("PUT", "/api/dash"), ("POST", "/api/icon/resolve")) or (m in ("POST", "DELETE") and p.startswith("/api/appicon/")) else 3
     if LEVEL[me["role"]] < need:
         return jsonify(error="You don't have permission to do that."), 403
     if session.get("u") and not (m == "GET" and p in PASSIVE) and time.time() - session.get("t", 0) > 15:
@@ -1224,6 +1235,131 @@ def test_notify():  # sends one message using one destination's settings as they
     return jsonify(ok=True)
 
 
+# ---- Profiles: a display name, an email address and a picture for each account, next to the account name that signs in.
+# A local account edits its own from the menu at the top right. An account that signs in through single sign-on gets all three from the provider at every sign-in, and they can't be changed here.
+AVATARS = os.path.join(DATA, "avatars")
+AVATAR_MAX = 400_000  # the page sends a 256-pixel square, a small fraction of this
+IMG_MIME = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
+
+
+def clean_text(s, n):  # one line, no control or direction-changing characters
+    s = "".join(ch for ch in str(s) if ch.isspace() or unicodedata.category(ch) not in ("Cc", "Cf"))
+    return re.sub(r"\s+", " ", s).strip()[:n]
+
+
+def image_type(b):  # what the bytes are, never what the sender says; SVG is left out on purpose, since it can carry scripts
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if b[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def avatar_file(name, ext):
+    return os.path.join(AVATARS, hashlib.sha256(name.encode()).hexdigest()[:24] + "." + ext)
+
+
+def drop_avatar_file(name):
+    for ext in IMG_MIME:
+        try:
+            os.remove(avatar_file(name, ext))
+        except OSError:
+            pass
+
+
+def store_avatar(u, data):  # u: the account's record (the caller saves it); data: the image, or None to remove it
+    drop_avatar_file(u["name"])
+    u.pop("avatar", None)
+    if data:
+        ext = image_type(data)
+        os.makedirs(AVATARS, exist_ok=True)
+        with open(avatar_file(u["name"], ext), "wb") as f:
+            f.write(data)
+        u["avatar"] = {"t": ext, "v": int(time.time() * 1000)}  # the version is in the picture's address, so a new one isn't hidden behind a cached old one
+
+
+def me_record(lst):
+    n = session.get("u")
+    return next((x for x in lst if x["name"] == n), None) if n and not AUTH_OFF else None
+
+
+def profile_refusal(u):  # why this account's profile can't be edited here, or None
+    if u is None:
+        return bad("Guests don't have a profile.", 403)
+    if u.get("sso"):
+        return bad(f"Your name, email and picture come from {u['sso'].get('n') or 'your sign-in provider'}, so they can't be changed here.", 403)
+    return None
+
+
+@app.put("/api/me/profile")
+@locked
+def put_profile():
+    lst = users()
+    u = me_record(lst)
+    if (r := profile_refusal(u)) is not None:
+        return r
+    j = jbody()
+    if "display" in j:
+        if not isinstance(j["display"], str):
+            return bad("Enter a display name.")
+        u["display"] = clean_text(j["display"], 60)
+    if "email" in j:
+        e = j["email"].strip() if isinstance(j["email"], str) else None
+        if e is None or (e and (len(e) > 254 or not EMAIL.match(e))):
+            return bad("Enter a valid email address, or leave it blank.")
+        u["email"] = e
+    save_users(lst)
+    return jsonify(user=who())
+
+
+@app.post("/api/me/avatar")
+def post_avatar():  # the picture itself as the body (the page sends a small square)
+    if (request.content_length or 0) > AVATAR_MAX:
+        return bad("Pick a smaller picture (under 400 KB).", 413)
+    data = request.get_data(cache=False)  # read before taking the lock, so a slow upload holds nothing up (and the app's own body limit applies however it is sent)
+    with jlock:
+        lst = users()
+        u = me_record(lst)
+        if (r := profile_refusal(u)) is not None:
+            return r
+        if len(data) > AVATAR_MAX:
+            return bad("Pick a smaller picture (under 400 KB).", 413)
+        if not image_type(data):
+            return bad("Pick a PNG, JPEG or WebP picture.")
+        store_avatar(u, data)
+        save_users(lst)
+    return jsonify(user=who())
+
+
+@app.delete("/api/me/avatar")
+@locked
+def delete_avatar():
+    lst = users()
+    u = me_record(lst)
+    if (r := profile_refusal(u)) is not None:
+        return r
+    store_avatar(u, None)
+    save_users(lst)
+    return jsonify(user=who())
+
+
+@app.get("/api/avatar/<path:name>")
+def get_avatar(name):  # your own picture, or anyone's if you're an admin
+    if name != session.get("u") and who()["role"] != "admin":
+        return bad("Not allowed.", 403)
+    u = next((x for x in users() if x["name"] == name), None)
+    a = u.get("avatar") if u else None
+    p = avatar_file(name, a["t"]) if isinstance(a, dict) and a.get("t") in IMG_MIME else None
+    if not p or not os.path.exists(p):
+        return bad("No picture.", 404)
+    r = send_file(p, mimetype=IMG_MIME[a["t"]])
+    r.headers["Cache-Control"] = "private, max-age=86400"
+    r.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    return r
+
+
 # ---- Single sign-on (OpenID Connect): "Sign in with Microsoft / Okta / Keycloak / Authentik / ..." on the sign-in screen.
 # Set up in Settings > Single sign-on (sso.json, 0600). The authorization code flow with PKCE; the ID token's signature, issuer, audience, expiry and nonce are all checked.
 # A signed-in person gets their own Beacon account, kept apart from the password accounts: it is never matched to one by name or email (an email claim can be changed or unverified), and has no password.
@@ -1455,12 +1591,12 @@ def sso_role(p, vals):  # admin if one of the admin values is there; otherwise t
 
 
 def sso_scope(p):
-    s = ["openid", "profile", "email"] + (["User.Read"] if p["type"] == "microsoft" and p["claim"] == "groups" else []) + p["scopes"].split()  # User.Read lets Beacon ask Microsoft Graph for the groups when there are too many for the token
+    s = ["openid", "profile", "email"] + (["User.Read"] if p["type"] == "microsoft" else []) + p["scopes"].split()  # User.Read (the default permission) lets Beacon fetch the profile picture from Microsoft Graph, and the groups when there are too many for the token
     return " ".join(dict.fromkeys(s))
 
 
 @locked
-def sso_user(p, sub, role, email, display):  # find or create this person's account, bring its role up to date, and sign them in
+def sso_user(p, sub, role, email, display, pic=("keep", None)):  # find or create this person's account, bring it up to date with the provider (role, name, email, picture), and sign them in
     lst = users()
     u = next((x for x in lst if isinstance(x.get("sso"), dict) and x["sso"].get("p") == p["id"] and x["sso"].get("s") == sub), None)
     if u is None:
@@ -1474,13 +1610,79 @@ def sso_user(p, sub, role, email, display):  # find or create this person's acco
         lst.append(u)
     else:
         u["role"], u["sso"]["n"] = role, p["name"]
-        if email:
-            u["email"] = email
+    u["email"], u["display"] = email, clean_text(display, 60)  # shown as the provider has them, and they can't be edited here
+    if pic[0] == "set":
+        store_avatar(u, pic[1])
+    elif pic[0] == "none":
+        store_avatar(u, None)
     save_users(lst)
     session.clear()
     session["u"], session["h"], session.permanent = u["name"], u["hash"][-12:], False
     session["t"], session["r"] = int(time.time()), 0
     return u
+
+
+class SsoMissing(SsoError):  # the provider has no such thing (a 404)
+    pass
+
+
+class NoRedirects(urllib.request.HTTPRedirectHandler):  # a picture's address could be made to redirect to an internal one
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def sso_image(url, verify, headers=None):  # the bytes at an address, never following a redirect
+    req = urllib.request.Request(url, headers={"User-Agent": f"Beacon/{VERSION}", "Accept": "image/*", **(headers or {})})
+    try:
+        with urllib.request.build_opener(NoRedirects, urllib.request.HTTPSHandler(context=tls_context(verify))).open(req, timeout=5) as r:
+            data = r.read(AVATAR_MAX + 1)
+    except urllib.error.HTTPError as e:
+        raise SsoMissing("No picture.") if e.code == 404 else SsoError(f"The provider answered {e.code}.")
+    except OSError as e:
+        raise SsoError(sso_neterr(e))
+    if len(data) > AVATAR_MAX:
+        raise SsoError("The picture is too big.")
+    return data
+
+
+def picture_ok(url, doc):  # may Beacon fetch this address? Anything on the provider's own host, or else https to a public address: a person can often set their own picture address at the provider, and it mustn't make Beacon reach into the network
+    u = urllib.parse.urlsplit(url)
+    if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password:
+        return False
+    if u.netloc == urllib.parse.urlsplit(doc["authorization_endpoint"]).netloc:
+        return True
+    if u.scheme != "https":
+        return False
+    try:
+        addrs = {ai[4][0] for ai in socket.getaddrinfo(u.hostname, u.port or 443, type=socket.SOCK_STREAM)}
+        return bool(addrs) and all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs)
+    except (OSError, ValueError):
+        return False
+
+
+def sso_picture(p, doc, c, access):  # (what to do, image): "set", "none" (the provider has no picture, so ours goes too) or "keep" (couldn't tell: leave it as it is)
+    try:
+        if p["type"] == "microsoft":  # not in the token: Microsoft Graph has it
+            if not access:
+                return "keep", None
+            data = sso_image(f"{MS_GRAPH}/me/photo/$value", True, {"Authorization": "Bearer " + access})
+        else:
+            pic = c.get("picture")
+            if not isinstance(pic, str) or not pic.strip():
+                return "none", None
+            pic = pic.strip()
+            if pic.startswith("data:"):
+                m_ = re.fullmatch(r"data:image/(?:png|jpeg|webp);base64,([A-Za-z0-9+/=]+)", pic) if len(pic) < AVATAR_MAX * 2 else None
+                data = base64.b64decode(m_.group(1), validate=True) if m_ else b""
+            elif picture_ok(pic, doc):
+                data = sso_image(pic, p["verify"])
+            else:
+                return "none", None
+        return ("set", data) if len(data) <= AVATAR_MAX and image_type(data) else ("none", None)
+    except SsoMissing:
+        return "none", None
+    except (SsoError, ValueError):
+        return "keep", None
 
 
 def sso_signin(p, doc, claims, access):
@@ -1511,7 +1713,7 @@ def sso_signin(p, doc, claims, access):
         if c.get("email_verified") is False:
             raise SsoError("The identity provider hasn't verified this account's email address.")
     display = next((c[k].strip() for k in ("name", "preferred_username", "email") if isinstance(c.get(k), str) and c[k].strip()), "") or email.split("@")[0]
-    return sso_user(p, c["sub"], role, email, display)
+    return sso_user(p, c["sub"], role, email, display, sso_picture(p, doc, c, access))
 
 
 def sso_fail(pid, msg):  # back to the sign-in screen with the reason, which it reads from a short-lived cookie (a link can't put words on that screen)
@@ -1796,8 +1998,10 @@ def put_dash():
     d = request.get_json(silent=True)
     if not isinstance(d, dict):
         return bad("Expected an object.")
-    write_json(os.path.join(DATA, "dash.json"), clean_dash(d))
-    for a in clean_dash(d)["apps"].values():  # look icons up in the background so they're ready
+    d = clean_dash(d)
+    write_json(os.path.join(DATA, "dash.json"), d)
+    appicon_sweep(d["apps"])
+    for a in d["apps"].values():  # look icons up in the background so they're ready
         if not a["icon"]:
             queue_icon(a["name"])
     return jsonify(ok=True)
@@ -1805,7 +2009,7 @@ def put_dash():
 
 @app.get("/api/me")
 def me():
-    return jsonify(user=who(), setup=needs_setup(), guest=conf()["guest"], auth=not AUTH_OFF, version=VERSION, idle=conf()["idle_minutes"], icons=conf()["icon_source"], remember=bool(session.get("r")), repo=conf()["repo"] or DEFAULT_REPO)
+    return jsonify(user=who(), setup=needs_setup(), guest=conf()["guest"], auth=not AUTH_OFF, version=VERSION, idle=conf()["idle_minutes"], icons=conf()["icon_source"], remember=bool(session.get("r")))
 
 
 def recent_fails(key):  # failed attempts in the last five minutes for an address (sign-in) or a name (password change)
@@ -1892,7 +2096,7 @@ def change_password():
 
 @app.get("/api/users")
 def list_users():
-    return jsonify(users=[{"name": u["name"], "role": u["role"], "email": u.get("email", ""), "sso": str(u["sso"].get("n", "")) if isinstance(u.get("sso"), dict) else ""} for u in users()], guest=conf()["guest"])
+    return jsonify(users=[{"name": u["name"], "role": u["role"], "email": u.get("email", ""), "display": u.get("display", ""), "sso": str(u["sso"].get("n", "")) if isinstance(u.get("sso"), dict) else ""} for u in users()], guest=conf()["guest"])
 
 
 @app.post("/api/users")
@@ -1945,6 +2149,7 @@ def delete_user(name):
     if u["role"] == "admin" and not u.get("sso") and sum(x["role"] == "admin" and not x.get("sso") for x in lst) < 2:  # single sign-on admins don't count: their role can change at their next sign-in
         return bad("There has to be at least one admin.")
     save_users([x for x in lst if x is not u])
+    drop_avatar_file(u["name"])
     return jsonify(ok=True)
 
 
@@ -2171,6 +2376,69 @@ def get_icon():
 def post_icon():
     name = str((jbody()).get("name", "")).strip()[:100]
     return jsonify(resolve_icon(name)) if name else bad("Enter a name first.")
+
+
+# Custom app icons: a picture uploaded for one app (Apps > Edit). Kept apart from the icon cache, so "Clear icon cache" and a change of icon source leave them alone.
+APPICONS = os.path.join(DATA, "appicons")
+APPICON_MAX = 200_000
+APPICON_ID = re.compile(r"[\w-]{1,32}")  # the same ids the Apps page gives its apps (see clean_dash), so an id never reaches the file system as a path
+
+
+def appicon_files(aid):
+    return [os.path.join(APPICONS, f"{aid}.{ext}") for ext in MIME if os.path.exists(os.path.join(APPICONS, f"{aid}.{ext}"))]
+
+
+def appicon_sweep(apps):  # forget pictures no app uses any more; a young file is left alone, since its app may not be saved yet
+    keep = {k for k, a in apps.items() if str(a.get("icon", "")).startswith(f"/api/appicon/{k}")}
+    for f in os.listdir(APPICONS) if os.path.isdir(APPICONS) else []:
+        p = os.path.join(APPICONS, f)
+        if f.rsplit(".", 1)[0] not in keep and time.time() - os.path.getmtime(p) > 600:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+@app.post("/api/appicon/<aid>")
+def post_appicon(aid):  # the picture itself as the body; answers with the address to put in the app's icon field
+    if not APPICON_ID.fullmatch(aid):
+        return bad("Not a valid app.", 404)
+    if (request.content_length or 0) > APPICON_MAX:
+        return bad("Pick a smaller picture (under 200 KB).", 413)
+    data = request.get_data(cache=False)
+    if len(data) > APPICON_MAX:
+        return bad("Pick a smaller picture (under 200 KB).", 413)
+    kind = image_kind(data)
+    if not kind:
+        return bad("Pick a PNG, JPEG, WebP, GIF, ICO or SVG picture (an SVG can't contain scripts).")
+    os.makedirs(APPICONS, exist_ok=True)
+    for p in appicon_files(aid):
+        os.remove(p)
+    tmp = os.path.join(APPICONS, f"{aid}.tmp")
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, os.path.join(APPICONS, f"{aid}.{kind}"))
+    return jsonify(url=f"/api/appicon/{aid}?v={int(time.time() * 1000)}")
+
+
+@app.delete("/api/appicon/<aid>")
+def delete_appicon(aid):
+    if not APPICON_ID.fullmatch(aid):
+        return bad("Not a valid app.", 404)
+    for p in appicon_files(aid):
+        os.remove(p)
+    return jsonify(ok=True)
+
+
+@app.get("/api/appicon/<aid>")
+def get_appicon(aid):
+    p = appicon_files(aid)[0] if APPICON_ID.fullmatch(aid) and appicon_files(aid) else None
+    if not p:
+        return bad("No icon.", 404)
+    r = send_file(p, mimetype=MIME[p.rsplit(".", 1)[1]])
+    r.headers["Cache-Control"] = "private, max-age=86400"  # the address carries a version, so a new picture is never hidden behind an old one
+    r.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    return r
 
 
 @app.get("/vendor/<path:name>")
