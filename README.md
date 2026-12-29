@@ -9,6 +9,7 @@ A simple, good-looking monitoring dashboard for homelabs. Beacon reads your UniF
 - **Apps:** a launcher with icons looked up for you from selfh.st (or Dashboard Icons, your choice).
 - **Home and tiles:** drag, resize and add tiles for anything Beacon tracks, with a choice of hover effects.
 - **Looks:** Honeycrisp (glass), Pastel and Stark themes, your own name, logo and favicon.
+- **Backup:** automatic snapshots on the server and copies on a network share (SMB, FTP or FTPS), each with its own schedule and retention, to download or restore from a list (Settings > Backup).
 - **People:** several users (admin, user, viewer), an optional view-only guest profile, inactivity sign-out.
 
 ## Quick start
@@ -30,7 +31,6 @@ Your data lives in `./data`. Back that folder up. History is kept for 7 days by 
 | `UI_USER`, `UI_PASSWORD` | Admin name and password. When set, the setup page is skipped and the password is applied at every start (also how you get back in) |
 | `UI_AUTH=off` | No sign-in at all. Only if your reverse proxy handles it |
 | `TRUST_PROXY=1`, `COOKIE_SECURE=1`, `BIND_ADDR=127.0.0.1` | Behind a reverse proxy: real client addresses, HTTPS cookies, loopback-only port |
-| `GITHUB_REPO` | Where Settings > Feedback opens issues |
 | `SELFHST_ICONS_SOURCE`, `DASHBOARD_ICONS_SOURCE` | Icon collections, for your own mirrors |
 
 ## Your account
@@ -85,7 +85,21 @@ Open Settings > UniFi, choose **Configure…** and add each UniFi Network applic
 - SSH host keys are pinned on first use: the first time Beacon connects to a device it remembers that device's key (in `./data/known_hosts`), and after that it refuses to connect if the key changes, so the shared password is never sent to an impostor. The first connection is trusted, so add devices on a network you trust. If you reset or replace a device, use Settings > Security > Forget SSH host keys to choose which devices to trust again.
 - The container starts as root only to make `./data` writable, then runs Beacon as an unprivileged user (ID 10001).
 - Changing a password has the same limit on wrong guesses, counted per person.
-- The shared SSH password, the UniFi API keys, the single sign-on client secrets, the webhook address and the mail password never leave the server. The sites' API keys are kept in `./data/unifi.json`, the notification settings in `./data/notify.json` and the single sign-on settings in `./data/sso.json`: readable only by Beacon, but not encrypted.
+- The shared SSH password, the UniFi API keys, the single sign-on client secrets, the webhook address and the mail password never leave the server, except in a backup that an administrator downloads (see Backup). The sites' API keys are kept in `./data/unifi.json`, the notification settings in `./data/notify.json` and the single sign-on settings in `./data/sso.json`: readable only by Beacon, but not encrypted.
+
+## Backup and restore
+
+Settings > Backup (administrators) holds everything about backups. **Manage backups…** opens a window listing every backup, on this server or on a network share, each with its date, type (Automatic, Manual or Before a restore), size and what is in it, and lets you **download**, **restore** or **delete** it. Restoring shows what is inside and asks you to confirm first.
+
+A backup is one `.zip` of your settings: network devices and servers (including how each device was added), the Apps layout and uploaded pictures, accounts, UniFi sites, notifications, single sign-on, branding, the backup settings themselves and pinned SSH keys. It does not include the history (monitoring starts collecting again), the icon cache or the session key.
+
+**Automatic backups on this server** are on by default: every other Sunday at 03:00, kept for 1 year, saved in `/data/backups`. The first one is made at the first scheduled time. **Backups to a network share** are off until you set them up: every Sunday at 03:30, kept forever. Each has its own schedule (day, 2 weeks, week or month, at a time of your choosing, in the server's time zone) and its own retention (keep forever, keep for N days, weeks, months or years, or keep only the latest N). Retention only ever removes automatic backups, never one you made by hand or the copy made before a restore, and it always keeps the newest one. If a backup fails Beacon tries again half an hour later and shows the reason on the page.
+
+Network shares can be **SMB** (Windows, Samba, most NAS devices), **FTP** or **FTPS** (FTP over TLS; untick "Check the server's certificate" for a self-signed one). Use **Test connection** before saving. Use a separate folder for each Beacon. Backups are sent under a temporary name and renamed when complete. Local snapshots are lost with the server, so the share is what to rebuild from: set up a fresh install, create the first administrator, point it at the share in Settings > Backup, then restore from the list.
+
+Restoring first saves the current settings in `/data/backups` (the latest five are kept) and replaces accounts too, so you may need to sign in again with an account from the backup. A restore never switches the network backups back on by itself (it keeps the share's details); turn them on again once you have checked them.
+
+A backup contains password hashes, API keys and mail, webhook and share passwords, so keep it private.
 
 ## Updating
 
@@ -102,7 +116,3 @@ App icons are looked up by name in the [selfh.st icon collection](https://selfh.
 - selfh.st icons are licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): credit to selfh.st is given here and in Settings > About.
 - Dashboard Icons is Apache-2.0.
 - In both, the logos themselves are trademarks of their respective owners and are shown only to identify the apps.
-
-## Feedback
-
-Settings > Feedback opens a ready-filled issue on GitHub. The issue forms live in `.github/ISSUE_TEMPLATE`.

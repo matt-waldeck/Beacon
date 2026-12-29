@@ -133,6 +133,7 @@ S1.cfg["devs"] += [dev("n1", "Lounge AP", "10.0.0.7", ["accessPoint"]), dev("n2"
 a.put("/api/unifi", json={"sites": [{**one, "id": ids[0], "key": ""}, two]})
 chk("a check across both sites finds what is new, names clashes by address, skips the unusable", (lambda r: (sorted(x["name"] for x in r.get_json()["added"]), r.get_json()["errors"]))(a.post("/api/unifi/discover")), (["Lounge AP", "Shed AP", "Switch (10.0.0.8)"], {}))
 chk("they are in the device list", {d["name"]: d["host"] for d in m.devices()}["Lounge AP"], "10.0.0.7")
+chk("devices found by a check remember that, and which site found them", {d["name"]: (d.get("source"), d.get("source_site")) for d in m.devices() if d["name"] in ("Lounge AP", "Shed AP")}, {"Lounge AP": ("unifi", m.unifi_sites()[0]["name"]), "Shed AP": ("unifi", m.unifi_sites()[1]["name"])})
 chk("the dialog is told the address and site of each", {x["name"]: (x["host"], x["site"]) for x in (lambda: (a.delete("/api/devices/Shed AP"), a.post("/api/unifi/forget"), a.post("/api/unifi/discover").get_json()["added"])[2])()}, {"Shed AP": ("10.0.1.2", "Cabin")})
 chk("a second check finds nothing new", a.post("/api/unifi/discover").get_json()["added"], [])
 cycle(); dd2 = a.get("/api/data").get_json()

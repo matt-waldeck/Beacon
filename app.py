@@ -1,5 +1,6 @@
-import base64, functools, hashlib, ipaddress, json, os, queue, re, secrets, shutil, smtplib, socket, sqlite3, ssl, subprocess, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
+import base64, errno, ftplib, functools, hashlib, io, ipaddress, json, os, queue, re, secrets, shutil, smtplib, socket, sqlite3, ssl, subprocess, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile, zlib
 from concurrent.futures import ThreadPoolExecutor
+import datetime as _dt
 from datetime import timedelta
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
@@ -11,7 +12,6 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 DATA = os.environ.get("DATA_DIR", "/data")
 VERSION = "1.1.0"
-DEFAULT_REPO = os.environ.get("GITHUB_REPO") or "matt-waldeck/beacon"  # where the Feedback page sends people
 CFG, SET, DB, DEV, SRV, UNIF = (os.path.join(DATA, n) for n in ("config.json", "settings.json", "stats.db", "devices.json", "servers.json", "unifi.json"))
 # Read-only /proc reads work on every UniFi device; mca-dump adds model/firmware/client count where present.
 CMD = "for f in uptime loadavg meminfo stat net/dev; do echo @@$f; cat /proc/$f; done; echo @@mca; mca-dump 2>/dev/null"
@@ -90,7 +90,8 @@ PATHS = {"devices": DEV, "servers": SRV}
 def items(kind):
     lst = read_json(PATHS[kind], None)
     if not isinstance(lst, list):
-        return cfg().get("devices", []) if kind == "devices" else []  # first run: devices seed from config.json
+        seed = cfg().get("devices", [])  # first run: devices seed from config.json
+        return [{**d, "source": "config"} if isinstance(d, dict) else d for d in seed] if kind == "devices" and isinstance(seed, list) else []
     return lst
 
 
@@ -112,7 +113,7 @@ def whole(v, default, lo, hi):  # a hand-edited or damaged setting falls back to
 def conf():
     s = read_json(SET, {})
     s = s if isinstance(s, dict) else {}
-    return {"interval": whole(s.get("interval", cfg().get("interval", 30)), 30, 5, 3600), "server_interval": whole(s.get("server_interval", 15), 15, 5, 3600), "guest": bool(s.get("guest", False)), "idle_minutes": whole(s.get("idle_minutes", 10), 10, 0, 1440), "max_attempts": whole(s.get("max_attempts", 5), 5, 1, 20), "repo": str(s.get("repo", "")), "retention_days": s.get("retention_days"), "icon_source": s.get("icon_source") if s.get("icon_source") in ICON_SOURCES else DEFAULT_ICONS}
+    return {"interval": whole(s.get("interval", cfg().get("interval", 30)), 30, 5, 3600), "server_interval": whole(s.get("server_interval", 15), 15, 5, 3600), "guest": bool(s.get("guest", False)), "idle_minutes": whole(s.get("idle_minutes", 10), 10, 0, 1440), "max_attempts": whole(s.get("max_attempts", 5), 5, 1, 20), "retention_days": s.get("retention_days"), "icon_source": s.get("icon_source") if s.get("icon_source") in ICON_SOURCES else DEFAULT_ICONS}
 
 
 def interval():
@@ -150,6 +151,8 @@ def migrate():
 def save_sample(name, r, notify=True):  # notify=False: the controller is to blame, and it gets its own message
     sql("INSERT INTO samples (dev, ts, data, " + ", ".join("m_" + k for k in METRICS) + ") VALUES (?,?,?," + ",".join("?" * len(METRICS)) + ")",
         (name, r["ts"], json.dumps(r), *(r.get(k) for k in METRICS)))
+    if isinstance(r.get("kind"), str):
+        KINDS[name] = r["kind"]
     if notify:
         watch("device", name, "error" not in r, r.get("error", ""))
 
@@ -225,11 +228,26 @@ def ssh_run(d):
         c.close()
 
 
+KINDS = {}  # device name -> "ap" | "switch" | "gateway" | "" (what the latest sample said it is), so the Type filter still works while a device is down
+
+
+def dev_kind(model, feats=None):  # "ap", "switch", "gateway" or "" (unknown): from the model name, which both the API and mca-dump report, else from the controller's feature list
+    m = re.sub(r"[^A-Z0-9]", "", str(model or "").upper())
+    if m.startswith(("UDM", "UDR", "UDW", "UXG", "UCG", "UGW", "USG")):
+        return "gateway"
+    if m.startswith("US"):
+        return "switch"
+    if m.startswith(("UAP", "UAL", "UAE", "U5", "U6", "U7", "U8", "UWB", "E7", "BZ")):
+        return "ap"
+    feats = feats if isinstance(feats, list) else []
+    return "ap" if "accessPoint" in feats else "switch" if "switching" in feats else ""
+
+
 def mca(raw):  # what mca-dump adds: model, firmware, AP client counts by band, PoE draw. Any odd shape just means fewer extras.
     r = {}
     try:
         m = json.loads(raw)
-        r.update(model=m.get("model"), version=m.get("version"))
+        r.update(model=m.get("model"), version=m.get("version"), kind=dev_kind(m.get("model")))
         if "vap_table" in m:  # APs only
             r["clients"] = sum(v.get("num_sta", 0) for v in m["vap_table"])
             bands = {}
@@ -466,7 +484,7 @@ def api_sample(x, st):
         except (TypeError, ValueError, OverflowError):
             return None
     return {"ts": now, "uptime": num(st.get("uptimeSec"), 0), "load": num(st.get("loadAverage1Min"), 2), "mem": num(st.get("memoryUtilizationPct")), "cpu": num(st.get("cpuUtilizationPct")),
-            "rx": num(up.get("rxRateBps") and num(up["rxRateBps"], 6) * RATE_MUL, 0), "tx": num(up.get("txRateBps") and num(up["txRateBps"], 6) * RATE_MUL, 0), "model": x.get("model"), "version": x.get("firmwareVersion")}
+            "rx": num(up.get("rxRateBps") and num(up["rxRateBps"], 6) * RATE_MUL, 0), "tx": num(up.get("txRateBps") and num(up["txRateBps"], 6) * RATE_MUL, 0), "model": x.get("model"), "version": x.get("firmwareVersion"), "kind": dev_kind(x.get("model"), x.get("features"))}
 
 
 def poll_unifi(devs, ex):  # saves a sample for every device a site knows about and returns the rest, which are polled over SSH
@@ -541,7 +559,7 @@ def discover():  # adds devices the sites know about that aren't in the list yet
             name = (str(x.get("name") or x.get("model") or ip).strip() or ip)[:60]
             if name in names:  # a clash: tell them apart by address
                 name = f"{name[:50]} ({ip})"
-            lst.append({"name": name, "host": ip})
+            lst.append({"name": name, "host": ip, "source": "unifi", "source_site": site})
             known.add(ip)
             names.add(name)
             added.append({"name": name, "host": ip, "site": site})
@@ -649,7 +667,7 @@ def data():
             series = [json.loads(r[0]) for r in rows]
             step = max(1, len(series) // 300)  # downsample, always keeping the newest sample
             series = series[::-1][::step][::-1]
-        out.append({"name": d["name"], "host": d["host"], "site": names.get(API_NAMES.get(d["name"])), "series": series})  # site: the one that answered for it last, none when it is polled over SSH
+        out.append({"name": d["name"], "host": d["host"], "site": names.get(API_NAMES.get(d["name"])), "kind": KINDS.get(d["name"], ""), "source": d.get("source", ""), "source_site": d.get("source_site", ""), "series": series})  # site: the one that answered for it last, none when it is polled over SSH
     return jsonify(interval=interval(), server_interval=conf()["server_interval"], version=VERSION, retention_days=retention(), sites=list(names.values()) if len(names) > 1 else [], devices=out)
 
 
@@ -678,15 +696,10 @@ def set_settings():
         if k != s["icon_source"]:
             s["icon_source"] = k
             clear_icons()
-    if "repo" in j:  # the GitHub repository the Feedback page opens issues on; blank = the default
-        r = str(j["repo"]).strip()
-        if r and not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", r):
-            return bad("Use the form owner/name, for example matt-waldeck/beacon.")
-        s["repo"] = r
     write_json(SET, s)
     wake.set()
     swake.set()
-    return jsonify({**s, "repo": s["repo"] or DEFAULT_REPO})
+    return jsonify(s)
 
 
 HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:-]{0,251}$")
@@ -797,7 +810,7 @@ def who():
     return None
 
 
-ADMIN_GET = ("/api/users", "/api/storage", "/api/hostkeys", "/api/security", "/api/unifi", "/api/notify", "/api/sso")  # reading these needs an admin
+ADMIN_GET = ("/api/users", "/api/storage", "/api/hostkeys", "/api/security", "/api/unifi", "/api/notify", "/api/sso", "/api/backup", "/api/backups", "/api/backups/net", "/api/backups/file", "/api/autobackup")  # reading these needs an admin
 PASSIVE = {"/api/data", "/api/servers"}  # background polling: does not count as someone using the page
 OPEN = {("GET", "/vendor/chart.umd.min.js"), ("GET", "/"), ("GET", "/healthz"), ("GET", "/api/me"), ("GET", "/api/brand"), ("POST", "/api/login"), ("POST", "/api/setup"), ("GET", "/api/sso/providers")}
 
@@ -811,7 +824,7 @@ def guard():
     if not me:
         exp = bool(g.get("expired"))
         return jsonify(error="You were signed out after a period of inactivity." if exp else "Please sign in.", expired=exp), 401
-    need = 1 if p in ("/api/logout", "/api/me/password", "/api/me/profile", "/api/me/avatar", "/api/activity") or (m == "GET" and p not in ADMIN_GET) else 2 if (m, p) in (("PUT", "/api/dash"), ("POST", "/api/icon/resolve")) else 3
+    need = 1 if p in ("/api/logout", "/api/me/password", "/api/me/profile", "/api/me/avatar", "/api/activity") or (m == "GET" and p not in ADMIN_GET) else 2 if (m, p) in (("PUT", "/api/dash"), ("POST", "/api/icon/resolve")) or (m in ("POST", "DELETE") and p.startswith("/api/appicon/")) else 3
     if LEVEL[me["role"]] < need:
         return jsonify(error="You don't have permission to do that."), 403
     if session.get("u") and not (m == "GET" and p in PASSIVE) and time.time() - session.get("t", 0) > 15:
@@ -1895,7 +1908,7 @@ def add_item(kind):
     lst = items(kind)
     if any(d["name"] == name for d in lst):
         return bad("That name is already in use.")
-    save_items(kind, lst + [{"name": name, "host": host, **extra(kind)}])
+    save_items(kind, lst + [{"name": name, "host": host, **extra(kind), **({"source": "manual"} if kind == "devices" else {})}])  # a device remembers how it got on the list
     if kind == "devices":
         ignore(host, False)
     TABLES[kind][1].set()  # check right away
@@ -1987,8 +2000,10 @@ def put_dash():
     d = request.get_json(silent=True)
     if not isinstance(d, dict):
         return bad("Expected an object.")
-    write_json(os.path.join(DATA, "dash.json"), clean_dash(d))
-    for a in clean_dash(d)["apps"].values():  # look icons up in the background so they're ready
+    d = clean_dash(d)
+    write_json(os.path.join(DATA, "dash.json"), d)
+    appicon_sweep(d["apps"])
+    for a in d["apps"].values():  # look icons up in the background so they're ready
         if not a["icon"]:
             queue_icon(a["name"])
     return jsonify(ok=True)
@@ -1996,7 +2011,7 @@ def put_dash():
 
 @app.get("/api/me")
 def me():
-    return jsonify(user=who(), setup=needs_setup(), guest=conf()["guest"], auth=not AUTH_OFF, version=VERSION, idle=conf()["idle_minutes"], icons=conf()["icon_source"], remember=bool(session.get("r")), repo=conf()["repo"] or DEFAULT_REPO)
+    return jsonify(user=who(), setup=needs_setup(), guest=conf()["guest"], auth=not AUTH_OFF, version=VERSION, idle=conf()["idle_minutes"], icons=conf()["icon_source"], remember=bool(session.get("r")))
 
 
 def recent_fails(key):  # failed attempts in the last five minutes for an address (sign-in) or a name (password change)
@@ -2365,6 +2380,1061 @@ def post_icon():
     return jsonify(resolve_icon(name)) if name else bad("Enter a name first.")
 
 
+# Custom app icons: a picture uploaded for one app (Apps > Edit). Kept apart from the icon cache, so "Clear icon cache" and a change of icon source leave them alone.
+APPICONS = os.path.join(DATA, "appicons")
+APPICON_MAX = 200_000
+APPICON_ID = re.compile(r"[\w-]{1,32}")  # the same ids the Apps page gives its apps (see clean_dash), so an id never reaches the file system as a path
+
+
+def appicon_files(aid):
+    return [os.path.join(APPICONS, f"{aid}.{ext}") for ext in MIME if os.path.exists(os.path.join(APPICONS, f"{aid}.{ext}"))]
+
+
+def appicon_sweep(apps):  # forget pictures no app uses any more; a young file is left alone, since its app may not be saved yet
+    keep = {k for k, a in apps.items() if str(a.get("icon", "")).startswith(f"/api/appicon/{k}")}
+    for f in os.listdir(APPICONS) if os.path.isdir(APPICONS) else []:
+        p = os.path.join(APPICONS, f)
+        if f.rsplit(".", 1)[0] not in keep and time.time() - os.path.getmtime(p) > 600:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+@app.post("/api/appicon/<aid>")
+def post_appicon(aid):  # the picture itself as the body; answers with the address to put in the app's icon field
+    if not APPICON_ID.fullmatch(aid):
+        return bad("Not a valid app.", 404)
+    if (request.content_length or 0) > APPICON_MAX:
+        return bad("Pick a smaller picture (under 200 KB).", 413)
+    data = request.get_data(cache=False)
+    if len(data) > APPICON_MAX:
+        return bad("Pick a smaller picture (under 200 KB).", 413)
+    kind = image_kind(data)
+    if not kind:
+        return bad("Pick a PNG, JPEG, WebP, GIF, ICO or SVG picture (an SVG can't contain scripts).")
+    os.makedirs(APPICONS, exist_ok=True)
+    for p in appicon_files(aid):
+        os.remove(p)
+    tmp = os.path.join(APPICONS, f"{aid}.tmp")
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, os.path.join(APPICONS, f"{aid}.{kind}"))
+    return jsonify(url=f"/api/appicon/{aid}?v={int(time.time() * 1000)}")
+
+
+@app.delete("/api/appicon/<aid>")
+def delete_appicon(aid):
+    if not APPICON_ID.fullmatch(aid):
+        return bad("Not a valid app.", 404)
+    for p in appicon_files(aid):
+        os.remove(p)
+    return jsonify(ok=True)
+
+
+@app.get("/api/appicon/<aid>")
+def get_appicon(aid):
+    p = appicon_files(aid)[0] if APPICON_ID.fullmatch(aid) and appicon_files(aid) else None
+    if not p:
+        return bad("No icon.", 404)
+    r = send_file(p, mimetype=MIME[p.rsplit(".", 1)[1]])
+    r.headers["Cache-Control"] = "private, max-age=86400"  # the address carries a version, so a new picture is never hidden behind an old one
+    r.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    return r
+
+
+# ---- Backup and restore: the settings (not the history) as one zip file, Settings > Backup.
+# A backup holds the settings files, the pinned SSH keys and the pictures people uploaded. It leaves out the history database and the icon cache (both are rebuilt by monitoring) and secret.key (restoring only signs everyone out).
+# Devices found through the UniFi API are in it like any other: after discovery they are the user's own entries (they can be renamed, and history follows the name), and discovery can't give back a rename.
+BACKUPS = os.path.join(DATA, "backups")  # the settings as they were just before each restore
+BACKUP_FORMAT = 1
+BACKUP_JSON = ("config.json", "devices.json", "servers.json", "dash.json", "settings.json", "brand.json", "unifi.json", "notify.json", "sso.json", "autobackup.json", "users.json")
+BACKUP_PRIVATE = ("config.json", "unifi.json", "notify.json", "sso.json", "autobackup.json", "users.json")  # kept readable by Beacon only, like the originals
+BACKUP_LABEL = {"devices.json": "Network devices", "servers.json": "Servers", "dash.json": "Apps and layouts", "settings.json": "Monitoring settings", "brand.json": "Branding", "unifi.json": "UniFi sites", "notify.json": "Notifications", "sso.json": "Single sign-on", "autobackup.json": "Automatic backups", "users.json": "Accounts", "config.json": "config.json", "known_hosts": "Pinned SSH keys"}
+BACKUP_DIRS = {"appicons": (APPICONS, re.compile(r"[\w-]{1,32}\.(?:png|jpg|webp|gif|svg|ico)")), "avatars": (AVATARS, re.compile(r"[0-9a-f]{24}\.(?:png|jpg|webp)"))}
+BACKUP_MAX = 25_000_000  # the file (the page's ordinary limit is smaller; see post_restore)
+BACKUP_UNPACKED = 40_000_000  # everything in it, once unpacked: a small zip can hold a huge file
+BACKUP_PART = 2_000_000  # one settings file
+BACKUP_PIC = 600_000  # one picture
+
+
+class BackupError(Exception):
+    pass
+
+
+def bk_items(name, v, server):  # the device or server list, cut down to what Beacon reads
+    if not isinstance(v, list) or len(v) > 1000:
+        raise BackupError(f"{name} in the backup isn't a list Beacon can read.")
+    out, seen = [], set()
+    for d in v:
+        n, h = (d.get("name"), d.get("host")) if isinstance(d, dict) else (None, None)
+        if not isinstance(n, str) or not n.strip() or len(n) > 60 or not isinstance(h, str) or not HOST.match(h) or n in seen:
+            raise BackupError(f"{name} in the backup has an entry without a valid name and address, or a name that is used twice.")
+        seen.add(n)
+        e = {"name": n, "host": h}
+        if server:
+            e["type"] = "vm" if d.get("type") == "vm" else "server"
+        else:  # what the SSH check reads, set by hand in devices.json or config.json, and how the device was added
+            e.update({k: d[k][:m] for k, m in (("user", 64), ("password", 200), ("key_file", 300)) if isinstance(d.get(k), str) and d[k]})
+            if isinstance(d.get("port"), int) and not isinstance(d["port"], bool) and 1 <= d["port"] <= 65535:
+                e["port"] = d["port"]
+            if d.get("source") in ("manual", "unifi", "config"):
+                e["source"] = d["source"]
+            if isinstance(d.get("source_site"), str) and d["source_site"]:
+                e["source_site"] = d["source_site"][:40]
+        out.append(e)
+    return out
+
+
+def bk_dict(name, v):
+    if not isinstance(v, dict):
+        raise BackupError(f"{name} in the backup isn't in the form Beacon expects.")
+    return v
+
+
+def bk_users(v):
+    if not isinstance(v, list) or not 1 <= len(v) <= 500:
+        raise BackupError("The backup has no accounts, so nobody could sign in after restoring it.")
+    out, seen = [], set()
+    for u in v:
+        if not (isinstance(u, dict) and isinstance(u.get("name"), str) and 0 < len(u["name"]) <= 80 and isinstance(u.get("hash"), str) and u["hash"] and u.get("role") in ("admin", "user", "viewer") and u["name"] not in seen):
+            raise BackupError("users.json in the backup has a damaged account.")
+        seen.add(u["name"])
+        u = dict(u)
+        for k in ("display", "email"):
+            if k in u and not isinstance(u[k], str):
+                del u[k]
+        if "sso" in u and not isinstance(u["sso"], dict):
+            del u["sso"]
+        a = u.get("avatar")
+        if "avatar" in u and not (isinstance(a, dict) and a.get("t") in IMG_MIME and isinstance(a.get("v"), int)):
+            del u["avatar"]
+        out.append(u)
+    if not any(u["role"] == "admin" for u in out):
+        raise BackupError("The backup has no administrator account, so nobody could manage Beacon after restoring it.")
+    return out
+
+
+def bk_unifi(v):
+    v = bk_dict("unifi.json", v)
+    sites = v.get("sites", [])
+    if not isinstance(sites, list) or len(sites) > 20 or not all(isinstance(s, dict) and all(isinstance(s.get(k, ""), str) for k in ("id", "name", "url", "key", "site")) for s in sites):
+        raise BackupError("The UniFi sites in the backup are damaged.")
+    return v
+
+
+def bk_auto(v):  # the schedules and the share's details come back; how the last runs went doesn't, and the network copy stays off until someone turns it on (a doctored backup can't make Beacon send its secrets somewhere new)
+    v = ab_tidy(bk_dict("autobackup.json", v))
+    for c in v.values():
+        c.update({"last_run": None, "last_ok": None, "last_try": 0.0, "last_error": "", "last_warn": "", "last_name": "", "last_size": 0})
+    v["network"]["enabled"] = False
+    return v
+
+
+def bk_brand(v):
+    v = bk_dict("brand.json", v)
+    for k in ("logo", "favicon"):
+        x = v.get(k)
+        if x and (not isinstance(x, str) or len(x) > 700000 or not IMG.match(x)):
+            raise BackupError("The logo in the backup isn't a picture Beacon accepts.")
+    return v
+
+
+BACKUP_CHECK = {"devices.json": lambda v: bk_items("devices.json", v, False), "servers.json": lambda v: bk_items("servers.json", v, True), "dash.json": lambda v: clean_dash(bk_dict("dash.json", v)),
+                "users.json": bk_users, "unifi.json": bk_unifi, "autobackup.json": lambda v: bk_auto(v), "brand.json": bk_brand, **{n: (lambda v, n=n: bk_dict(n, v)) for n in ("config.json", "settings.json", "notify.json", "sso.json")}}
+
+
+def describe(p):  # what a set of parsed backup files holds, for the manifest and for the preview before a restore
+    lst = lambda v: v if isinstance(v, list) else []
+    dev, by = lst(p.get("devices.json")), {}
+    for d in dev:
+        k = d.get("source") if isinstance(d, dict) and d.get("source") in ("manual", "unifi", "config") else "unknown"
+        by[k] = by.get(k, 0) + 1
+    users, apps = lst(p.get("users.json")), p.get("dash.json", {}).get("apps", {}) if isinstance(p.get("dash.json"), dict) else {}
+    return {"devices": len(dev), "devices_by": by, "servers": len(lst(p.get("servers.json"))), "apps": len(apps) if isinstance(apps, dict) else 0, "users": len(users),
+            "sites": len(lst(p.get("unifi.json", {}).get("sites"))) if isinstance(p.get("unifi.json"), dict) else 0, "notify": "notify.json" in p, "sso": "sso.json" in p,
+            "autobackup": {"local": bool(((p.get("autobackup.json") or {}).get("local") or {}).get("enabled")), "network": bool(((p.get("autobackup.json") or {}).get("network") or {}).get("host"))} if isinstance(p.get("autobackup.json"), dict) else None,
+            "hostkeys": len([x for x in str(p.get("known_hosts", "")).splitlines() if x.strip() and not x.startswith("#")]), "icons": len(p.get("appicons", {})), "avatars": len(p.get("avatars", {}))}
+
+
+def make_backup():  # the zip's bytes
+    buf, parts = io.BytesIO(), {}
+    with jlock, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for n in BACKUP_JSON + ("known_hosts",):
+            p = os.path.join(DATA, n)
+            if os.path.isfile(p):
+                with open(p, "rb") as f:
+                    b = f.read()
+                z.writestr(n, b)
+                try:
+                    parts[n] = json.loads(b) if n != "known_hosts" else b.decode("utf-8", "replace")
+                except ValueError:
+                    pass
+        for d, (path, pat) in BACKUP_DIRS.items():
+            parts[d] = {}
+            for f in sorted(os.listdir(path)) if os.path.isdir(path) else []:
+                if pat.fullmatch(f):
+                    with open(os.path.join(path, f), "rb") as fh:
+                        parts[d][f] = fh.read()
+                    z.writestr(f"{d}/{f}", parts[d][f])
+        z.writestr("backup.json", json.dumps({"app": "beacon", "format": BACKUP_FORMAT, "version": VERSION, "created": time.time(), "contents": describe(parts)}, indent=2))
+    return buf.getvalue()
+
+
+def read_backup(data):  # -> (the files, cleaned and checked, and the manifest); nothing is written
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise BackupError("That isn't a Beacon backup: it isn't a zip file.")
+    infos = {i.filename: i for i in z.infolist() if not i.is_dir()}
+    if len(infos) > 2000 or sum(i.file_size for i in infos.values()) > BACKUP_UNPACKED:
+        raise BackupError("That file is too big to be a Beacon backup.")
+    used = [0]
+
+    def read(name, limit):  # never more than limit bytes, whatever the zip claims about itself
+        if infos[name].flag_bits & 1:
+            raise BackupError("That backup is password protected, which Beacon doesn't support.")
+        try:
+            with z.open(infos[name]) as f:
+                b = f.read(limit + 1)
+        except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError, EOFError, ValueError):
+            raise BackupError(f"{name} in the backup is damaged.")
+        used[0] += len(b)
+        if len(b) > limit or used[0] > BACKUP_UNPACKED:
+            raise BackupError(f"{name} in the backup is too large.")
+        return b
+
+    if "backup.json" not in infos:
+        raise BackupError("That zip has no backup.json, so it isn't a Beacon backup.")
+    try:
+        man = json.loads(read("backup.json", 200_000))
+    except ValueError:
+        man = None
+    if not isinstance(man, dict) or man.get("app") != "beacon" or not isinstance(man.get("format"), int) or isinstance(man.get("format"), bool) or man["format"] < 1:
+        raise BackupError("That isn't a Beacon backup.")
+    if man["format"] > BACKUP_FORMAT:
+        raise BackupError("This backup was made by a newer Beacon. Update Beacon first, then restore it.")
+    parts = {}
+    for n in BACKUP_JSON:
+        if n in infos:
+            try:
+                v = json.loads(read(n, BACKUP_PART).decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                raise BackupError(f"{n} in the backup is damaged.")
+            if n == "autobackup.json":
+                parts["_net_was_on"] = isinstance(v, dict) and isinstance(v.get("network"), dict) and v["network"].get("enabled") is True
+            try:
+                parts[n] = BACKUP_CHECK[n](v)
+            except (KeyError, TypeError, AttributeError, ValueError):
+                raise BackupError(f"{n} in the backup is damaged.")
+    if "known_hosts" in infos:
+        try:
+            parts["known_hosts"] = read("known_hosts", BACKUP_PART).decode("utf-8")
+        except UnicodeDecodeError:
+            raise BackupError("known_hosts in the backup is damaged.")
+    for d, (_, pat) in BACKUP_DIRS.items():  # pictures are checked by what they are; one that isn't what its name says is left out
+        kind = image_kind if d == "appicons" else image_type
+        parts[d] = {}
+        for n in infos:
+            h, _, f = n.partition("/")
+            if h == d and pat.fullmatch(f):
+                b = read(n, BACKUP_PIC)
+                if kind(b) == f.rsplit(".", 1)[1]:
+                    parts[d][f] = b
+    return parts, man
+
+
+def put_file(path, data, mode=0o600):  # whole or not at all
+    tmp = path + ".tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def apply_backup(parts):  # replaces what the backup holds; what it doesn't hold stays as it is -> the name of the safety copy
+    with jlock:
+        safety, _ = snap_new("before-restore")
+        for f in [x[0] for x in snap_files() if x[1] == "before-restore"][5:]:  # the five latest are kept
+            os.remove(os.path.join(BACKUPS, f))
+        for d, (path, pat) in BACKUP_DIRS.items():
+            if parts.get(d):
+                os.makedirs(path, exist_ok=True)
+                for f, b in parts[d].items():
+                    put_file(os.path.join(path, f), b, 0o644)
+        users = parts.get("users.json")
+        if users is not None:  # a picture the backup didn't bring is dropped from the account, and pictures nobody uses any more go
+            have = set(os.listdir(AVATARS)) if os.path.isdir(AVATARS) else set()
+            for u in users:
+                if "avatar" in u and os.path.basename(avatar_file(u["name"], u["avatar"]["t"])) not in have:
+                    del u["avatar"]
+            used = {os.path.basename(avatar_file(u["name"], u["avatar"]["t"])) for u in users if "avatar" in u}
+            for f in have - used:
+                try:
+                    os.remove(os.path.join(AVATARS, f))
+                except OSError:
+                    pass
+        for n in BACKUP_JSON:  # accounts last: if anything fails before that, the people who can sign in now still can
+            if n in parts and n != "users.json":
+                (write_private if n in BACKUP_PRIVATE else write_json)(os.path.join(DATA, n), parts[n], indent=2)
+        if "known_hosts" in parts:
+            with hklock:
+                put_file(KNOWN_HOSTS, parts["known_hosts"].encode())
+        if users is not None:
+            save_users(users)
+        if "dash.json" in parts:
+            appicon_sweep(parts["dash.json"]["apps"])
+            for a in parts["dash.json"]["apps"].values():
+                if not a["icon"]:
+                    queue_icon(a["name"])
+        for m in (UF["conn"], UF["state"], API_NAMES, KINDS, prev):  # what was worked out from the old settings
+            m.clear()
+        wake.set()
+        swake.set()
+    return safety
+
+
+@app.errorhandler(413)
+def too_big(e):
+    return bad("That file is too big.", 413)
+
+
+@app.get("/api/backup")
+def get_backup():  # admin: the settings as a zip
+    name = bk_slug()
+    r = send_file(io.BytesIO(make_backup()), mimetype="application/zip", as_attachment=True, download_name=f"{name}-backup-{time.strftime('%Y%m%d-%H%M')}.zip")
+    r.headers["Cache-Control"] = "no-store"  # it holds password hashes and API keys
+    return r
+
+
+def restore_data(data, dry):  # the zip's bytes -> the response: what is in it (dry) or the restore itself
+    try:
+        parts, man = read_backup(data)
+    except BackupError as e:
+        return bad(str(e))
+    users, me = parts.get("users.json"), who()
+    stays = AUTH_OFF or users is None or any(u["name"] == me["name"] and u["role"] == "admin" and u["hash"][-12:] == session.get("h") for u in users)
+    info = {**describe(parts), "version": str(man.get("version", ""))[:20], "created": man["created"] if isinstance(man.get("created"), (int, float)) and not isinstance(man.get("created"), bool) else None, "net_off": parts.get("_net_was_on") is True}
+    left = [BACKUP_LABEL[n] for n in BACKUP_LABEL if n not in parts and os.path.exists(os.path.join(DATA, n))]  # settings here that the backup knows nothing about
+    if dry:
+        return jsonify(ok=True, dry=True, info=info, signed_out=not stays, left=left)
+    try:
+        safety = apply_backup(parts)
+    except OSError as e:
+        return bad("Couldn't write the restored files: " + str(e), 500)
+    return jsonify(ok=True, info=info, safety=safety, signed_out=not stays, left=left)
+
+
+@app.post("/api/backup/restore")
+@locked
+def post_restore():  # admin: the zip as the body; ?dry=1 only says what is in it and what would change
+    try:
+        request.max_content_length = BACKUP_MAX  # a backup can be bigger than anything else the page sends
+    except AttributeError:
+        pass
+    data = request.get_data(cache=False)
+    if not data:
+        return bad("Choose a backup file.")
+    return restore_data(data, bool(request.args.get("dry")))
+
+
+# ---- Automatic backups: snapshots kept on this server, and copies sent to a network share (SMB, FTP or FTPS). Each has its own schedule and its own retention.
+# The schedule follows the UniFi device check's rules (server time; the first automatic run is the next scheduled time; a changed schedule starts its clock again).
+# Retention only ever removes AUTOMATIC backups (never manual ones, never a copy made before a restore), and never the newest one.
+AB_FILE = os.path.join(DATA, "autobackup.json")
+AB_FREQ = ("daily", "weekly", "biweekly", "monthly")
+AB_UNITS = {"days": 1, "weeks": 7, "months": 30, "years": 365}
+AB_MAXN = {"days": 3650, "weeks": 520, "months": 120, "years": 10}
+AB_RETRY = 1800  # after a failed automatic backup, try again no sooner than this
+AB_TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+AB_LOCAL = {"enabled": True, "freq": "biweekly", "weekday": 6, "day": 1, "at": "03:00", "keep": {"mode": "age", "n": 1, "unit": "years"}}  # every other Sunday, kept for a year
+AB_NET = {"enabled": False, "freq": "weekly", "weekday": 6, "day": 1, "at": "03:30", "keep": {"mode": "forever", "n": 1, "unit": "years"}}  # every Sunday, kept forever
+AB_STATE = ("last_run", "last_ok", "last_try", "last_error", "last_warn", "last_name", "last_size")
+SNAP = re.compile(r"(auto|manual|before-restore)-(\d{8})-(\d{6})(?:-\d+)?\.zip")  # a snapshot kept on this server
+NETNAME = re.compile(r"([a-z0-9-]{1,40})-(auto|manual)-(\d{8})-(\d{6})\.zip")  # a copy on the share: <name of this Beacon>-<kind>-<when>.zip
+NETPORT = {"smb": 445, "ftp": 21, "ftps": 21}
+AB_RUN = {"local": threading.Lock(), "network": threading.Lock()}  # one backup of each kind at a time
+NETLOCK = threading.Lock()  # and one conversation with the share at a time
+
+
+class NetError(BackupError):
+    pass
+
+
+def bk_slug():  # what this Beacon is called in file names
+    return re.sub(r"[^a-z0-9]+", "-", str(brand().get("name", "")).lower()).strip("-")[:30] or "beacon"
+
+
+def ab_folder(v):  # a folder on the share like "beacon/home" ("" = the top), or None when it isn't one
+    v = str(v or "").strip().strip("/")
+    if not v:
+        return ""
+    segs = v.split("/")
+    return v if len(segs) <= 5 and all(re.fullmatch(r"\w[\w .-]{0,59}", s) and not s.endswith((" ", ".")) for s in segs) else None
+
+
+def ab_keep(v, d):  # how long automatic backups are kept: forever, for N days/weeks/months/years, or the latest N
+    v = v if isinstance(v, dict) else {}
+    mode = v.get("mode") if v.get("mode") in ("forever", "age", "count") else d["mode"]
+    unit = v.get("unit") if v.get("unit") in AB_UNITS else d["unit"]
+    return {"mode": mode, "n": whole(v.get("n", d["n"]), d["n"], 1, 1000 if mode == "count" else AB_MAXN[unit]), "unit": unit}
+
+
+def ab_tidy(raw):  # both targets, tidied so a hand-edited file can't break anything
+    raw = raw if isinstance(raw, dict) else {}
+    num = lambda x: x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+    out = {}
+    for t, d in (("local", AB_LOCAL), ("network", AB_NET)):
+        c = raw.get(t) if isinstance(raw.get(t), dict) else {}
+        at = str(c.get("at", ""))
+        o = {"enabled": c.get("enabled", d["enabled"]) is True, "freq": c.get("freq") if c.get("freq") in AB_FREQ else d["freq"], "weekday": whole(c.get("weekday", d["weekday"]), d["weekday"], 0, 6),
+             "day": whole(c.get("day", d["day"]), d["day"], 1, 28), "at": at if AB_TIME.fullmatch(at) else d["at"], "keep": ab_keep(c.get("keep"), d["keep"]),
+             "last_run": num(c.get("last_run")), "last_ok": num(c.get("last_ok")), "last_try": num(c.get("last_try")) or 0.0, "last_error": str(c.get("last_error") or "")[:300],
+             "last_warn": str(c.get("last_warn") or "")[:300], "last_name": str(c.get("last_name") or "")[:100], "last_size": whole(c.get("last_size", 0), 0, 0, 10 ** 12)}
+        if t == "network":
+            host, share, folder = str(c.get("host", "")).strip(), str(c.get("share", "")).strip(), ab_folder(c.get("folder", "beacon"))
+            o.update({"protocol": c.get("protocol") if c.get("protocol") in NETPORT else "smb", "host": host if HOST.match(host) else "", "port": ab_int(c.get("port", 0), 0, 65535) or 0,
+                      "share": share if re.fullmatch(r"[\w$ .-]{1,80}", share) else "", "folder": "beacon" if folder is None else folder, "user": str(c.get("user", ""))[:128],
+                      "password": str(c.get("password", ""))[:200], "domain": str(c.get("domain", ""))[:64], "verify": c.get("verify") is True})
+        out[t] = o
+    return out
+
+
+def ab_saved():
+    return ab_tidy(read_json(AB_FILE, {}))
+
+
+def ab_record(t, **kw):  # how a backup went (under the lock, on top of whatever was saved meanwhile)
+    with jlock:
+        cfg = ab_saved()
+        cfg[t].update(kw)
+        write_private(AB_FILE, cfg)
+
+
+def ab_times(c, now):  # the most recent scheduled time at or before now, and the first one after it (server time)
+    h, m = map(int, c["at"].split(":"))
+    at = lambda day: time.mktime(_dt.datetime.combine(day, _dt.time(h, m)).timetuple())
+    today, step = _dt.date.fromtimestamp(now), _dt.timedelta
+    if c["freq"] == "daily":
+        day = today if at(today) <= now else today - step(days=1)
+        return at(day), at(day + step(days=1))
+    if c["freq"] in ("weekly", "biweekly"):
+        day = today - step(days=(today.weekday() - c["weekday"]) % 7)
+        if at(day) > now:
+            day -= step(days=7)
+        if c["freq"] == "biweekly" and ((day.toordinal() - 1) // 7) % 2:  # every other week, always the same weeks
+            day -= step(days=7)
+        return at(day), at(day + step(days=7 if c["freq"] == "weekly" else 14))
+    day = _dt.date(today.year, today.month, c["day"])
+    if at(day) > now:
+        day = _dt.date(today.year - (today.month == 1), (today.month - 2) % 12 + 1, c["day"])
+    return at(day), at(_dt.date(day.year + (day.month == 12), day.month % 12 + 1, c["day"]))
+
+
+def ab_ready(t, c):  # is the target set up well enough to run?
+    return c["enabled"] and (t == "local" or not ab_net_need(c))
+
+
+def ab_due(c, now):  # a backup has been missed (the container was down, say) and it isn't just waiting to retry; None-clock = not started
+    return c["last_run"] is not None and c["last_run"] < ab_times(c, now)[0] and now - c["last_try"] >= AB_RETRY
+
+
+def ab_next(t, c, now):  # when the next automatic backup happens (now = due); None when off
+    if not ab_ready(t, c):
+        return None
+    prev, nxt = ab_times(c, now)
+    return nxt if c["last_run"] is None or c["last_run"] >= prev else now
+
+
+def ab_expired(items, keep, now):  # which automatic backups, given as (name, time), to remove; the newest is never one of them
+    items = sorted(items, key=lambda x: -x[1])[1:]
+    if keep["mode"] == "age":
+        cut = now - keep["n"] * AB_UNITS[keep["unit"]] * 86400
+        return [n for n, ts in items if ts < cut]
+    if keep["mode"] == "count":
+        return [n for n, ts in items[keep["n"] - 1:]]
+    return []
+
+
+def stamp_time(s):  # "20261227030000" -> when
+    return time.mktime(time.strptime(s, "%Y%m%d%H%M%S"))
+
+
+# -- snapshots kept on this server (/data/backups)
+def snap_new(kind, now=None):  # writes a snapshot of the settings -> (its name, its size)
+    data = make_backup()
+    os.makedirs(BACKUPS, mode=0o700, exist_ok=True)
+    stamp, n = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)), 1
+    name = f"{kind}-{stamp}.zip"
+    while os.path.exists(os.path.join(BACKUPS, name)):  # two in one second still keep both
+        n += 1
+        name = f"{kind}-{stamp}-{n}.zip"
+    put_file(os.path.join(BACKUPS, name), data)
+    return name, len(data)
+
+
+def snap_files():  # every snapshot on this server, newest first: (name, kind, when, size)
+    out = []
+    for f in os.listdir(BACKUPS) if os.path.isdir(BACKUPS) else []:
+        m = SNAP.fullmatch(f)
+        try:
+            if m:
+                out.append((f, m[1], stamp_time(m[2] + m[3]), os.path.getsize(os.path.join(BACKUPS, f))))
+        except (OSError, ValueError):
+            pass
+    return sorted(out, key=lambda x: (x[2], x[0]), reverse=True)
+
+
+def snap_info(path):  # what a snapshot says about itself, or None when it can't be read
+    try:
+        with zipfile.ZipFile(path) as z, z.open("backup.json") as f:
+            man = json.loads(f.read(200_001))
+        c = man.get("contents") if isinstance(man.get("contents"), dict) else {}
+        return {"version": str(man.get("version", ""))[:20], **{k: c.get(k) for k in ("devices", "servers", "apps", "users")}}
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        return None
+
+
+def snap_prune(keep, now):
+    for n in ab_expired([(f[0], f[2]) for f in snap_files() if f[1] == "auto"], keep, now):
+        try:
+            os.remove(os.path.join(BACKUPS, n))
+        except OSError:
+            pass
+
+
+# -- copies on a network share
+def net_need(c):  # what is missing before a share can be used, in words ("" = nothing)
+    if not c["host"]:
+        return "Enter the server to back up to."
+    if c["protocol"] == "smb" and not c["share"]:
+        return "Enter the name of the share."
+    if c["protocol"] == "smb" and not c["user"]:
+        return "Enter a user name for the share."
+    return ""
+
+
+ab_net_need = net_need
+
+
+def net_msg(e, c):  # a failure from either protocol, in words
+    s = str(e)
+    low, where = s.lower(), f"{c['host']}:{c['port'] or NETPORT[c['protocol']]}"
+    if isinstance(e, socket.gaierror) or "name or service not known" in low or "getaddrinfo" in low or "nodename nor servname" in low:
+        return f"Couldn't find a server called {c['host']}."
+    if isinstance(e, (socket.timeout, TimeoutError)) or "timed out" in low:
+        return f"{where} didn't answer in time."
+    if isinstance(e, ConnectionRefusedError) or "connection refused" in low or "failed to connect" in low or "no route to host" in low or "unreachable" in low:
+        return f"Couldn't connect to {where}. Check the server, the port and that sharing is switched on."
+    if "logon_failure" in low or "login incorrect" in low or low.startswith("530") or "authentication" in low or "password" in low and "wrong" in low:
+        return "The server refused the user name or password."
+    if "access_denied" in low or "permission denied" in low or low.startswith("550") and "denied" in low:
+        return "That account isn't allowed to read and write there."
+    if isinstance(e, ssl.SSLError) or "certificate" in low:
+        return "The server's certificate wasn't accepted. If you trust it, untick \"Check the server's certificate\"."
+    if "no such file" in low or "not_found" in low or "bad_network_name" in low:
+        return "The share or folder wasn't found. Check the share name."
+    return s[:200] or e.__class__.__name__
+
+
+def guarded(fn):  # every failure inside a store becomes a NetError with a plain message
+    @functools.wraps(fn)
+    def wrapper(self, *a, **k):
+        try:
+            return fn(self, *a, **k)
+        except NetError:
+            raise
+        except Exception as e:
+            raise NetError(net_msg(e, self.c))
+    return wrapper
+
+
+class NetStore:  # one conversation with a share: open it with `with`, then ls / read / write / rm
+    def __init__(self, c):
+        self.c = c
+
+    def __enter__(self):
+        if not NETLOCK.acquire(timeout=120):
+            raise NetError("Another network backup is still running.")
+        try:
+            self.open()
+        except BaseException:
+            self.close()
+            NETLOCK.release()
+            raise
+        return self
+
+    def __exit__(self, *a):
+        try:
+            self.close()
+        finally:
+            NETLOCK.release()
+
+
+class FtpStore(NetStore):  # FTP, or FTP over TLS ("explicit" FTPS)
+    f = None
+
+    @guarded
+    def open(self):
+        c = self.c
+        if c["protocol"] == "ftps":
+            ctx = ssl.create_default_context()
+            if not c["verify"]:
+                ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+            self.f = ftplib.FTP_TLS(context=ctx, timeout=30, encoding="utf-8")
+        else:
+            self.f = ftplib.FTP(timeout=30, encoding="utf-8")
+        self.f.connect(c["host"], c["port"] or 21)
+        self.f.login(c["user"] or "anonymous", c["password"])
+        if c["protocol"] == "ftps":
+            self.f.prot_p()
+        self.f.voidcmd("TYPE I")
+        self.home = self.f.pwd()  # where every folder is counted from
+
+    def close(self):
+        if self.f:
+            try:
+                self.f.quit()
+            except Exception:
+                try:
+                    self.f.close()
+                except Exception:
+                    pass
+
+    def cd(self, create):  # into the folder, from the top each time (False = it isn't there)
+        self.f.cwd(self.home)
+        for seg in self.c["folder"].split("/") if self.c["folder"] else []:
+            try:
+                self.f.cwd(seg)
+            except ftplib.error_perm:
+                if not create:
+                    return False
+                self.f.mkd(seg)
+                self.f.cwd(seg)
+        return True
+
+    @guarded
+    def ls(self):
+        if not self.cd(False):
+            return []
+        try:
+            return [(n, int(x.get("size") or -1)) for n, x in self.f.mlsd(facts=["type", "size"]) if x.get("type") == "file"]
+        except ftplib.error_perm:  # no MLSD (vsftpd, for one): names, then sizes
+            try:
+                names = [n.rsplit("/", 1)[-1] for n in self.f.nlst()]
+            except ftplib.error_perm as e:
+                if str(e).startswith("550"):  # "no files"
+                    return []
+                raise
+            return [(n, self.f.size(n) or -1) for n in names]
+
+    @guarded
+    def read(self, name, limit):
+        if not self.cd(False):
+            raise NetError("The folder wasn't found.")
+        buf = io.BytesIO()
+
+        def take(b):
+            buf.write(b)
+            if buf.tell() > limit:
+                raise NetError("That file is too big to be a Beacon backup.")
+        self.f.retrbinary("RETR " + name, take)
+        return buf.getvalue()
+
+    @guarded
+    def write(self, name, data):  # whole or not at all: sent under another name, then renamed
+        self.cd(True)
+        self.f.storbinary(f"STOR {name}.part", io.BytesIO(data))
+        try:
+            self.f.delete(name)
+        except ftplib.error_perm:
+            pass
+        self.f.rename(f"{name}.part", name)
+
+    @guarded
+    def rm(self, name):
+        if self.cd(False):
+            self.f.delete(name)
+
+
+class SmbStore(NetStore):  # a Windows/Samba share (SMB 2/3), through the smbprotocol package
+    s = None
+
+    @guarded
+    def open(self):
+        try:
+            import smbclient
+        except ImportError:
+            raise NetError("SMB isn't available in this Beacon (the smbprotocol package is missing).")
+        c, self.s = self.c, smbclient
+        self.kw = {"username": f"{c['domain']}\\{c['user']}" if c["domain"] else c["user"], "password": c["password"], "connection_timeout": 30}
+        if c["port"]:
+            self.kw["port"] = c["port"]
+        self.root = f"\\\\{c['host']}\\{c['share']}"
+        self.base = self.root + ("\\" + c["folder"].replace("/", "\\") if c["folder"] else "")
+        self.s.listdir(self.root, **self.kw)  # the share exists and the sign-in works
+
+    def close(self):
+        if self.s:
+            try:
+                self.s.reset_connection_cache()
+            except Exception:
+                pass
+
+    @guarded
+    def ls(self):
+        try:
+            return [(e.name, e.stat().st_size) for e in self.s.scandir(self.base, **self.kw) if e.is_file()]
+        except OSError as e:
+            if e.errno == errno.ENOENT:
+                return []
+            raise
+
+    @guarded
+    def read(self, name, limit):
+        with self.s.open_file(f"{self.base}\\{name}", mode="rb", **self.kw) as f:
+            b = f.read(limit + 1)
+        if len(b) > limit:
+            raise NetError("That file is too big to be a Beacon backup.")
+        return b
+
+    @guarded
+    def write(self, name, data):
+        if self.c["folder"]:
+            self.s.makedirs(self.base, exist_ok=True, **self.kw)
+        with self.s.open_file(f"{self.base}\\{name}.part", mode="wb", **self.kw) as f:
+            f.write(data)
+        self.s.replace(f"{self.base}\\{name}.part", f"{self.base}\\{name}", **self.kw)
+
+    @guarded
+    def rm(self, name):
+        self.s.remove(f"{self.base}\\{name}", **self.kw)
+
+
+def net_store(c):
+    return (SmbStore if c["protocol"] == "smb" else FtpStore)(c)
+
+
+def net_entries(files):  # [(name, size)] from the share -> the Beacon backups among them, newest first
+    out = []
+    for n, size in files:
+        m = NETNAME.fullmatch(n)
+        try:
+            if m:
+                out.append({"name": n, "slug": m[1], "kind": m[2], "ts": stamp_time(m[3] + m[4]), "size": size})
+        except ValueError:
+            pass
+    return sorted(out, key=lambda x: x["ts"], reverse=True)
+
+
+def net_send(kind, now):  # uploads a backup; an automatic one then removes what the retention no longer keeps -> (name, size, a warning)
+    c = ab_saved()["network"]
+    data, name, warn = make_backup(), f"{bk_slug()}-{kind}-{time.strftime('%Y%m%d-%H%M%S', time.localtime(now))}.zip", ""
+    with net_store(c) as s:
+        s.write(name, data)
+        if kind == "auto":
+            try:
+                mine = [(e["name"], e["ts"]) for e in net_entries(s.ls()) if e["kind"] == "auto" and e["slug"] == bk_slug()]
+                for n in ab_expired(mine, c["keep"], now):
+                    s.rm(n)
+            except NetError as e:
+                warn = "The backup was sent, but old backups couldn't be removed: " + str(e)
+    return name, len(data), warn
+
+
+def ab_do(t, kind, now):  # one backup now, recorded -> {name, size, warn}; raises with a message for the person
+    if not AB_RUN[t].acquire(blocking=False):
+        raise BackupError("A backup is already running.")
+    auto = kind == "auto"
+    try:
+        try:
+            if t == "local":
+                (name, size), warn = snap_new(kind, now), ""
+                if auto:
+                    snap_prune(ab_saved()["local"]["keep"], now)
+            else:
+                name, size, warn = net_send(kind, now)
+        except (OSError, BackupError) as e:
+            ab_record(t, last_error=str(e)[:300], **({"last_try": now} if auto else {}))
+            raise
+        ab_record(t, last_ok=now, last_name=name, last_size=size, last_error="", last_warn=warn, **({"last_run": now, "last_try": now} if auto else {}))
+        return {"name": name, "size": size, "warn": warn}
+    finally:
+        AB_RUN[t].release()
+
+
+def ab_tick(now):  # one look at both schedules
+    for t, c in ab_saved().items():
+        if not ab_ready(t, c):
+            continue
+        if c["last_run"] is None:  # starts the clock: the first automatic backup is the next scheduled time, not right away
+            ab_record(t, last_run=now)
+        elif ab_due(c, now):
+            try:
+                ab_do(t, "auto", now)
+            except (OSError, BackupError) as e:
+                print(f"automatic {t} backup failed: {e}", flush=True)
+
+
+def abloop():
+    while True:
+        time.sleep(30)
+        try:
+            ab_tick(time.time())
+        except Exception as e:
+            print("automatic backup error:", e, flush=True)
+
+
+def ab_int(v, lo, hi):
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        return None
+    return v if lo <= v <= hi else None
+
+
+def ab_sched_from(d, cur):  # a target's schedule and retention with the page's fields applied -> (target, error)
+    n = dict(cur)
+    if "enabled" in d:
+        n["enabled"] = d["enabled"] is True
+    if "freq" in d:
+        if d["freq"] not in AB_FREQ:
+            return None, "Choose how often to back up."
+        n["freq"] = d["freq"]
+    if "weekday" in d:
+        w = ab_int(d["weekday"], 0, 6)
+        if w is None:
+            return None, "Choose a day of the week."
+        n["weekday"] = w
+    if "day" in d:
+        w = ab_int(d["day"], 1, 28)
+        if w is None:
+            return None, "Choose a day of the month from 1 to 28."
+        n["day"] = w
+    if "at" in d:
+        if not AB_TIME.fullmatch(str(d["at"])):
+            return None, "Enter the time as HH:MM."
+        n["at"] = d["at"]
+    k = d.get("keep")
+    if isinstance(k, dict):
+        mode, unit = k.get("mode", n["keep"]["mode"]), k.get("unit", n["keep"]["unit"])
+        if mode not in ("forever", "age", "count") or unit not in AB_UNITS:
+            return None, "Choose how long to keep backups."
+        hi = 1000 if mode == "count" else AB_MAXN[unit]
+        v = ab_int(k.get("n", n["keep"]["n"]), 1, hi)
+        if v is None:
+            return None, f"Keep the latest 1 to {hi} backups." if mode == "count" else f"Keep backups for 1 to {hi} {unit}."
+        n["keep"] = {"mode": mode, "n": v, "unit": unit}
+    return n, ""
+
+
+def ab_net_from(d, cur):  # the network target with the page's fields applied -> (target, error)
+    n, err = ab_sched_from(d, cur)
+    if err:
+        return None, err
+    if "protocol" in d:
+        if d["protocol"] not in NETPORT:
+            return None, "Choose SMB, FTP or FTPS."
+        n["protocol"] = d["protocol"]
+    if "host" in d:
+        h = str(d["host"] or "").strip()
+        if h and not HOST.match(h):
+            return None, "Enter the server as a name or an IP address."
+        n["host"] = h
+    if "port" in d:
+        p = ab_int(d["port"] or 0, 0, 65535)
+        if p is None:
+            return None, "The port must be 1 to 65535, or blank for the usual one."
+        n["port"] = p
+    if "share" in d:
+        s = str(d["share"] or "").strip()
+        if s and not re.fullmatch(r"[\w$ .-]{1,80}", s):
+            return None, "The share name can't contain slashes or other special characters."
+        n["share"] = s
+    if "folder" in d:
+        f = ab_folder(d["folder"])
+        if f is None:
+            return None, "The folder can use letters, numbers, spaces, dots, dashes and / (up to 5 levels)."
+        n["folder"] = f
+    if "user" in d:
+        n["user"] = str(d["user"] or "").strip()[:128]
+    if str(d.get("password") or ""):  # blank keeps the saved one
+        n["password"] = str(d["password"])[:200]
+    if "domain" in d:
+        n["domain"] = str(d["domain"] or "").strip()[:64]
+    if "verify" in d:
+        n["verify"] = d["verify"] is True
+    return n, ""
+
+
+def ab_fmt(ts):
+    return time.strftime("%a %b %d, %H:%M %Z", time.localtime(ts)) if ts else ""
+
+
+def ab_out(cfg, now):  # what the page is told: no passwords
+    out = {}
+    for t, c in cfg.items():
+        o = {k: v for k, v in c.items() if k != "password"}
+        o["next"] = ab_next(t, c, now)
+        o["next_text"], o["last_text"] = ab_fmt(o["next"]), ab_fmt(c["last_ok"])  # in the server's time, which is what the schedule is in
+        if t == "network":
+            o["has_password"] = bool(c["password"])
+        out[t] = o
+    snaps = snap_files()
+    smb = True
+    try:
+        import smbclient  # noqa: F401
+    except ImportError:
+        smb = False
+    return {**out, "now": now, "server_time": time.strftime("%H:%M %Z"), "snapshots": len(snaps), "snapshot_bytes": sum(x[3] for x in snaps), "smb": smb}
+
+
+@app.get("/api/autobackup")
+def get_autobackup():
+    return jsonify(ab_out(ab_saved(), time.time()))
+
+
+@app.put("/api/autobackup")
+@locked
+def put_autobackup():  # replaces the schedules and the share's details; a blank password keeps the saved one
+    j, cur = jbody(), ab_saved()
+    new = {}
+    for t in ("local", "network"):
+        d = j.get(t) if isinstance(j.get(t), dict) else {}
+        n, err = (ab_net_from if t == "network" else ab_sched_from)(d, cur[t])
+        if err:
+            return bad(err)
+        if t == "network" and n["enabled"] and net_need(n):
+            return bad(net_need(n))
+        if any(n[k] != cur[t][k] for k in ("enabled", "freq", "weekday", "day", "at")):
+            n["last_run"] = None  # a changed schedule starts its clock again
+        new[t] = n
+    write_private(AB_FILE, new)
+    return jsonify(ab_out(ab_saved(), time.time()))
+
+
+@app.post("/api/autobackup/test")
+def post_autobackup_test():  # tries the share with the page's fields (unsaved): signs in, makes the folder, writes and removes a small file
+    c, err = ab_net_from(jbody(), ab_saved()["network"])
+    if not err:
+        err = net_need(c)
+    if err:
+        return bad(err)
+    try:
+        with net_store(c) as s:
+            s.write("beacon-test.tmp", b"Beacon can write here.")
+            s.rm("beacon-test.tmp")
+            found = len(net_entries(s.ls()))
+    except NetError as e:
+        return bad(str(e), 502)
+    return jsonify(ok=True, found=found)
+
+
+def backup_bytes(source, name):  # a backup's bytes from this server ("local") or from the share ("net")
+    if source == "local":
+        p = os.path.join(BACKUPS, name)
+        if not SNAP.fullmatch(name) or not os.path.isfile(p):
+            raise BackupError("That backup isn't there any more.")
+        with open(p, "rb") as f:
+            return f.read(BACKUP_MAX + 1)
+    if source == "net":
+        c = ab_saved()["network"]
+        if not NETNAME.fullmatch(name) or net_need(c):
+            raise BackupError("That isn't a backup on the share.")
+        with net_store(c) as s:
+            return s.read(name, BACKUP_MAX)
+    raise BackupError("Choose where the backup is.")
+
+
+@app.get("/api/backups")
+def get_backups():  # the snapshots on this server
+    out = []
+    for name, kind, ts, size in snap_files():
+        out.append({"name": name, "kind": kind, "ts": ts, "size": size, "info": snap_info(os.path.join(BACKUPS, name))})
+    return jsonify(items=out, size=sum(x["size"] for x in out))
+
+
+@app.get("/api/backups/net")
+def get_backups_net():  # the copies on the share
+    c = ab_saved()["network"]
+    if net_need(c):
+        return bad("Set up the network share first (Settings > Backup).")
+    try:
+        with net_store(c) as s:
+            items = net_entries(s.ls())
+    except NetError as e:
+        return bad(str(e), 502)
+    return jsonify(items=items, size=sum(max(0, x["size"]) for x in items), slug=bk_slug())
+
+
+@app.get("/api/backups/file")
+def get_backups_file():
+    try:
+        data = backup_bytes(request.args.get("source"), request.args.get("name", ""))
+    except NetError as e:
+        return bad(str(e), 502)
+    except BackupError as e:
+        return bad(str(e), 404)
+    r = send_file(io.BytesIO(data), mimetype="application/zip", as_attachment=True, download_name=request.args["name"])
+    r.headers["Cache-Control"] = "no-store"
+    return r
+
+
+@app.post("/api/backups/run")
+def post_backups_run():  # "Back up now": a manual backup, which retention never removes
+    t = jbody().get("target")
+    if t not in ("local", "network"):
+        return bad("Choose where to back up to.")
+    if t == "network" and net_need(ab_saved()["network"]):
+        return bad("Set up the network share first (Settings > Backup).")
+    try:
+        r = ab_do(t, "manual", time.time())
+    except NetError as e:
+        return bad(str(e), 502)
+    except (OSError, BackupError) as e:
+        return bad(str(e), 500)
+    return jsonify(ok=True, **r)
+
+
+@app.post("/api/backups/delete")
+def post_backups_delete():
+    j = jbody()
+    name = str(j.get("name", ""))
+    try:
+        if j.get("source") == "local":
+            if not SNAP.fullmatch(name) or not os.path.isfile(os.path.join(BACKUPS, name)):
+                return bad("That backup isn't there any more.", 404)
+            os.remove(os.path.join(BACKUPS, name))
+        elif j.get("source") == "net":
+            c = ab_saved()["network"]
+            if not NETNAME.fullmatch(name) or net_need(c):
+                return bad("That isn't a backup on the share.")
+            with net_store(c) as s:
+                s.rm(name)
+        else:
+            return bad("Choose where the backup is.")
+    except NetError as e:
+        return bad(str(e), 502)
+    except OSError as e:
+        return bad(str(e), 500)
+    return jsonify(ok=True)
+
+
+@app.post("/api/backups/restore")
+def post_backups_restore():  # admin: restores from a snapshot or a copy on the share ({source, name}); dry = only say what is in it
+    j = jbody()
+    try:
+        data = backup_bytes(j.get("source"), str(j.get("name", "")))  # fetched before the settings are locked, since a share can be slow
+    except NetError as e:
+        return bad(str(e), 502)
+    except BackupError as e:
+        return bad(str(e), 404)
+    with jlock:
+        return restore_data(data, j.get("dry") is True)
+
+
+
 @app.get("/vendor/<path:name>")
 def vendor(name):  # Chart.js is bundled into the image when it's built, so the dashboard works with no internet
     if name != "chart.umd.min.js":
@@ -2485,4 +3555,5 @@ for _a in (read_json(os.path.join(DATA, "dash.json"), {}).get("apps", {}) if isi
         queue_icon(_a.get("name", ""))
 threading.Thread(target=sloop, daemon=True).start()
 threading.Thread(target=dloop, daemon=True).start()
+threading.Thread(target=abloop, daemon=True).start()
 threading.Thread(target=notify_worker, daemon=True).start()
