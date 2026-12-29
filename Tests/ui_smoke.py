@@ -1,5 +1,5 @@
 """Browser smoke test: sign-in, tabs, styles, lists, filters, apps, custom icons, tiles, About link, account menu, roles, inactivity. Needs Playwright with Chromium. Run: python3 tests/ui_smoke.py"""
-import base64, os, shutil, subprocess, sys, tempfile, time
+import base64, os, shutil, subprocess, sys, tempfile, time, zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from playwright.sync_api import sync_playwright
@@ -33,6 +33,8 @@ try:
     ok("devices listed A-Z with live numbers", names(pg) == ["Core Switch", "Office AP"] and "–" not in pg.inner_text("#lpanel .items .li:nth-child(2) .c3"), names(pg))
     pg.click("#lpanel .items .li:first-child .lr"); pg.wait_for_timeout(500); ok("a row opens with a graph", pg.is_visible("#lpanel .items .li:first-child .ld canvas"))
     pg.click("#lpanel .items .li:first-child .lr"); ok("Filter button shows with nothing active", pg.inner_text("#lpanel .flt") == "Filter")
+    if "Added" not in pg.inner_text("#lpanel .items .li:first-child"): pg.click("#lpanel .items .li:first-child .lr"); pg.wait_for_timeout(500)
+    ok("a device's details say how it was added", "Added" in pg.inner_text("#lpanel .items .li:first-child") and "By hand" in pg.inner_text("#lpanel .items .li:first-child"), pg.inner_text("#lpanel .items .li:first-child")[-120:])
     pg.click("#lpanel .flt"); pg.wait_for_timeout(300); ok("Filter opens a window with status and the types present", pg.is_visible("#fd") and pg.locator("#fd-types input").count() == 2 and "Access point" in pg.inner_text("#fd-types") and "Switch" in pg.inner_text("#fd-types"), pg.inner_text("#fd"))
     pg.uncheck("#fd-types input[value=ap]"); pg.click("#fd-ok"); pg.wait_for_timeout(300)
     ok("Type filter keeps only switches, and the button says one filter is on", names(pg) == ["Core Switch"] and pg.inner_text("#lpanel .flt") == "Filter (1)", (names(pg), pg.inner_text("#lpanel .flt")))
@@ -79,6 +81,15 @@ try:
     ok("an App tile shows the chosen app", pg.locator("#grid .t-app a.app b").inner_text() == "Lab Wiki"); pg.click("#edit")
     pg.click("#sb"); ok("Settings has no Feedback page", pg.locator("#sn button", has_text="Feedback").count() == 0); pg.click("#sn button[data-s=about]")
     ok("About links to the repository", pg.get_attribute("#sd section[data-s=about] a[href*='github.com/matt-waldeck/beacon']", "href") == "https://github.com/matt-waldeck/beacon"); pg.click("#sx")
+    pg.click("#sb"); pg.click("#sn button[data-s=backup]"); ok("Settings has a Backup page for admins", pg.is_visible("#bk-dl") and pg.is_visible("#bk-pick") and pg.is_hidden("#bk-sum"))
+    with pg.expect_download() as dl: pg.click("#bk-dl")
+    bk = dl.value.path(); ok("Download backup gives a zip with the settings in it", dl.value.suggested_filename.endswith(".zip") and zipfile.is_zipfile(bk) and "devices.json" in zipfile.ZipFile(bk).namelist() and "backup.json" in zipfile.ZipFile(bk).namelist(), dl.value.suggested_filename)
+    pg.set_input_files("#bk-file", {"name": "x.zip", "mimeType": "application/zip", "buffer": b"nope"}); pg.wait_for_timeout(700)
+    ok("a file that isn't a backup is refused with a reason and nothing to confirm", "zip file" in pg.inner_text("#bk-msg") and pg.is_hidden("#bk-sum"), pg.inner_text("#bk-msg"))
+    pg.set_input_files("#bk-file", bk); pg.wait_for_timeout(900)
+    ok("choosing a real one says what is inside before anything changes", pg.is_visible("#bk-sum") and "Network devices" in pg.inner_text("#bk-dl2") and "by hand" in pg.inner_text("#bk-dl2") and "replaces" in pg.inner_text("#bk-warn") and "signed out" not in pg.inner_text("#bk-warn"), pg.inner_text("#bk-dl2"))
+    pg.click("#bk-x"); ok("Cancel closes the preview", pg.is_hidden("#bk-sum")); pg.set_input_files("#bk-file", bk); pg.wait_for_timeout(700); pg.click("#bk-go"); pg.wait_for_timeout(6000)
+    ok("restoring reloads the page, and the admin is still signed in", pg.is_visible("#tabs") and len(os.listdir(DATA + "/backups")) == 1, os.listdir(DATA + "/backups") if os.path.isdir(DATA + "/backups") else None)
     pg.click("#who"); ok("account menu offers Sign out", pg.is_visible("#umo")); pg.click("#umo"); pg.wait_for_timeout(700); ok("signed out to the splash", pg.is_visible("#splash"))
     login(pg, "viewer1", "password1"); ok("viewer: no add or edit controls", not pg.is_visible("#edit"))
     ok("viewer is refused admin data", (api(pg, "GET", "/api/users"), api(pg, "GET", "/api/storage"), api(pg, "PUT", "/api/dash", {}), api(pg, "POST", "/api/settings", {"interval": 31})) == (403, 403, 403, 403))

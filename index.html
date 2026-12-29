@@ -41,7 +41,7 @@ button{cursor:pointer}
 .title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
 .tb{display:none;gap:.25rem}
 .editing .tb{display:flex}.editing #grid .th{cursor:grab;touch-action:none}
-.tb button,.th .add{padding:.05rem .5rem}.th .tctl{display:flex;align-items:center;gap:.5rem;margin-left:auto;margin-right:.3rem}.th .flt{padding:.05rem .6rem}.th .flt.on{background:color-mix(in srgb,var(--blue) 18%,transparent);color:var(--ink)}#fd{width:min(420px,94vw);height:fit-content;max-height:85vh;overflow:auto}#fd[open]{display:block}#fd fieldset{border:0;padding:0;margin:.8rem 0 0}#fd legend{font-weight:600;padding:0 0 .2rem}.nomatch{padding:.9rem}
+.tb button,.th .add{padding:.05rem .5rem}.th .tctl{display:flex;align-items:center;gap:.5rem;margin-left:auto;margin-right:.3rem}.th .flt{padding:.05rem .6rem}.th .flt.on{background:color-mix(in srgb,var(--blue) 18%,transparent);color:var(--ink)}#fd{width:min(420px,94vw);height:fit-content;max-height:85vh;overflow:auto}#fd[open]{display:block}#fd fieldset{border:0;padding:0;margin:.8rem 0 0}#fd legend{font-weight:600;padding:0 0 .2rem}.nomatch{padding:.9rem}#bd{width:min(880px,96vw);height:fit-content;max-height:88vh;overflow:hidden}#bd[open]{display:flex;flex-direction:column}.bdh{display:flex;justify-content:space-between;align-items:center;padding:1rem 1.3rem .2rem}.bdh h3{margin:0}.bdt{display:flex;justify-content:space-between;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.4rem 1.3rem .8rem}.seg{display:inline-flex;gap:.2rem;padding:.2rem;border:1px solid var(--rule);border-radius:999px}.seg button{border:0;box-shadow:none;background:transparent}.seg button[aria-pressed=true]{background:var(--blue);color:var(--on-blue,#fff)}#bd-body{padding:0 1.3rem;overflow:auto;min-height:9rem}.bkr{display:grid;grid-template-columns:minmax(10.5rem,1.2fr) 7.6rem minmax(0,1.7fr) 4rem auto;gap:.8rem;align-items:center;padding:.6rem 0;border-top:1px solid var(--rule)}.bkr small{display:block;color:var(--mute)}.bkc,.bks{color:var(--mute);font-size:.85rem}.bka{display:flex;gap:.35rem}.bka button{padding:.1rem .6rem}.tag{justify-self:start;padding:.05rem .55rem;border-radius:999px;font-size:.75rem;border:1px solid var(--rule);white-space:nowrap}.tag.auto{background:color-mix(in srgb,var(--blue) 14%,transparent)}.tag.pre{background:color-mix(in srgb,var(--amber,#f5a623) 22%,transparent)}#bd-foot{margin:.5rem 0 0;padding:.7rem 1.3rem 1rem;border-top:1px solid var(--rule);font-size:.85rem}@media(max-width:700px){.bkr{grid-template-columns:1fr auto}.bkc,.bks,.bka{grid-column:1/-1}}.abr{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}.abr select,.abr input{width:auto!important}
 .body{flex:1;min-height:0;overflow:auto;padding:.75rem}
 .t-app .th,.t-stat .th{display:none}.editing .t-app .th,.editing .t-stat .th{display:flex}
 .t-stat .body{display:grid;align-content:center;padding:1rem}
@@ -255,7 +255,7 @@ textarea{font:inherit;padding:.5rem .65rem;border:1px solid var(--rule);border-r
 <span class="uw"><button id="who" class="chip" hidden aria-haspopup="menu" aria-expanded="false"><i class="av"></i><span id="wn"></span></button>
 <div id="um" class="menu sm" role="menu" hidden><p class="mute" id="um-who"><i class="av"></i><span>Signed in as <b id="umn"></b><br><span id="umr"></span></span></p><button id="um-prof" role="menuitem">Profile…</button><button id="um-pw" role="menuitem">Change password…</button><button id="umo" role="menuitem">Sign out</button></div></span></div></header>
 <dialog id="sd">
-<div id="sn"><button data-s="look">Appearance</button><button data-s="mon" data-r="3">Monitoring</button><button data-s="unifi" data-r="3">UniFi</button><button data-s="notify" data-r="3">Notifications</button><button data-s="sec" data-r="3">Security</button><button data-s="sso" data-r="3">Single sign-on</button><button data-s="brand" data-r="3">Branding</button><button data-s="users" data-r="3">Users</button><button data-s="about">About</button></div>
+<div id="sn"><button data-s="look">Appearance</button><button data-s="mon" data-r="3">Monitoring</button><button data-s="unifi" data-r="3">UniFi</button><button data-s="notify" data-r="3">Notifications</button><button data-s="sec" data-r="3">Security</button><button data-s="sso" data-r="3">Single sign-on</button><button data-s="brand" data-r="3">Branding</button><button data-s="users" data-r="3">Users</button><button data-s="backup" data-r="3">Backup</button><button data-s="about">About</button></div>
 <div class="sbody"><button id="sx" class="close" aria-label="Close">✕</button>
 <section data-s="look"><h3>Appearance</h3>
 <label>Style <select id="style"><option value="honeycrisp">Honeycrisp</option><option value="pastel">Pastel</option><option value="stark">Stark</option></select></label>
@@ -323,6 +323,18 @@ textarea{font:inherit;padding:.5rem .65rem;border:1px solid var(--rule);border-r
 <form id="uf" class="row2"><input id="un" placeholder="Name" required maxlength="40" autocomplete="off"><input id="up" type="password" placeholder="Password (8+ characters)" required minlength="8" autocomplete="new-password"><select id="ur"><option value="viewer">Viewer</option><option value="user">User</option><option value="admin">Admin</option></select><button class="pri">Add user</button></form>
 <span id="uerr" class="err"></span>
 <p class="mute">Admin can change everything. User can edit layouts and apps. Viewer and guest can only look. Accounts that sign in through single sign-on get their role from the identity provider each time.</p></section>
+<section data-s="backup" hidden><h3>Backup</h3>
+<p class="mute" style="margin:.2rem 0 .5rem">A backup holds your settings, not your history: network devices and servers, the Apps layout and your uploaded pictures, accounts, UniFi sites, notifications, single sign-on, branding, backup settings and pinned SSH keys. Monitoring starts collecting history again after a restore.</p>
+<p class="bad" style="margin:.2rem 0 .5rem;font-weight:400">It also holds password hashes, API keys and webhook, mail and share passwords. Keep backups somewhere private.</p>
+<div class="row" style="justify-content:flex-start;margin:.4rem 0"><button id="bd-open" class="pri">Manage backups…</button><button id="bk-dl">Download a backup now</button><button id="bk-pick">Restore from a file…</button><input type="file" id="bk-file" accept=".zip,application/zip" hidden></div>
+<div id="bk-sum" hidden><dl id="bk-dl2" style="margin:.5rem 0"></dl><p id="bk-warn" class="bad" style="margin:.3rem 0;font-weight:400"></p><p id="bk-left" class="mute" style="margin:.3rem 0"></p>
+<div class="row" style="justify-content:flex-start"><button id="bk-go" class="pri">Restore</button><button id="bk-x">Cancel</button></div></div>
+<span id="bk-msg" class="mute"></span>
+<div class="us"><b>Automatic backups on this server</b><div id="ab-l"></div>
+<div class="row"><span id="ab-l-msg" class="mute"></span><button id="ab-l-save" class="pri">Save</button></div></div>
+<div class="us"><b>Backups to a network share</b><div id="ab-n"></div>
+<div class="row"><span id="ab-n-msg" class="mute"></span><button id="ab-n-test">Test connection</button><button id="ab-n-save" class="pri">Save</button></div></div>
+<p class="mute" style="margin:0">Automatic backups on this server are kept in /data/backups, so they are lost with the server. Copies on a network share are what to rebuild from. Retention only ever removes automatic backups, never one you made by hand or the copy made before a restore, and it always keeps the newest.</p></section>
 <section data-s="about" hidden><h3>About</h3><p><b class="bn">Beacon</b> <span id="ver"></span></p><p class="mute">Your data lives in the /data folder of the container.</p>
 <p class="mute">Source code, releases and issues: <a href="https://github.com/matt-waldeck/beacon" target="_blank" rel="noopener">github.com/matt-waldeck/beacon</a></p>
 <div class="adm"><h4 style="margin:.6rem 0 .4rem">Storage</h4>
@@ -370,6 +382,9 @@ textarea{font:inherit;padding:.5rem .65rem;border:1px solid var(--rule);border-r
 <span id="perr" class="mute"></span>
 <div class="dr sf"><button type="button" id="pw-x">Close</button><button class="pri">Change password</button></div></form></dialog>
 <dialog id="cd"><div class="kb"><h3 id="cd-t"></h3><div id="cd-b"></div><div class="dr" style="margin-top:.9rem"><button type="button" id="cd-ok" class="pri" autofocus>OK</button></div></div></dialog>
+<dialog id="bd"><div class="bdh"><h3>Backups</h3><button id="bd-x" aria-label="Close">Close</button></div>
+<div class="bdt"><span class="seg" role="group" aria-label="Where"><button data-src="local" aria-pressed="true">This server</button><button data-src="net" aria-pressed="false">Network share</button></span><button id="bd-now" class="pri">Back up now</button></div>
+<div id="bd-body"></div><p id="bd-msg" class="mute" style="margin:0;padding:0 1.3rem"></p><p id="bd-foot" class="mute"></p></dialog>
 <dialog id="fd"><div class="kb"><h3 id="fd-t">Filter</h3>
 <fieldset><legend>Status</legend><label class="kr"><input type="radio" name="fd-s" value="" checked><span>All</span></label><label class="kr"><input type="radio" name="fd-s" value="online"><span>Online</span></label><label class="kr"><input type="radio" name="fd-s" value="offline"><span>Offline</span></label></fieldset>
 <fieldset id="fd-tw"><legend>Type</legend><div id="fd-types"></div></fieldset>
@@ -603,13 +618,14 @@ function icon(a) {  // emoji as-is, an image address as an image; blank = Beacon
 }
 
 const bandRows = b => bandsOn && b ? BANDS.filter(k => b[k] != null).map(k => `<dt class="sub">${k} GHz</dt><dd>${esc(b[k])}</dd>`).join("") : "";
+const addedBy = d => d.source === "manual" ? "By hand" : d.source === "unifi" ? "UniFi discovery" + (d.source_site ? ` (${d.source_site})` : "") : d.source === "config" ? "config.json" : "Unknown";
 function devFacts(d) {
-  const s = d.series, last = s.at(-1) || {}, info = [...s].reverse().find(x => x.model) || {};
-  if (!s.length) return "<p>Waiting for first sample…</p>";
-  if (last.error) return `<p class="bad">Unreachable: ${esc(last.error)}</p>`;
+  const s = d.series, last = s.at(-1) || {}, info = [...s].reverse().find(x => x.model) || {}, added = `<dt>Added</dt><dd>${esc(addedBy(d))}</dd>`;
+  if (!s.length) return `<p>Waiting for first sample…</p><dl>${added}</dl>`;
+  if (last.error) return `<p class="bad">Unreachable: ${esc(last.error)}</p><dl>${added}</dl>`;
   return `<dl><dt>Model</dt><dd>${esc(info.model)}</dd><dt>Firmware</dt><dd>${esc(info.version)}</dd>
     <dt>Uptime</dt><dd>${last.uptime ? up(last.uptime) : "–"}</dd>${last.clients != null ? `<dt>Wireless clients</dt><dd>${esc(last.clients)}</dd>` + bandRows(last.bands) : ""}
-    <dt>Load</dt><dd>${esc(last.load)}</dd>${last.poe != null ? `<dt>PoE draw</dt><dd>${esc(last.poe)} W</dd>` : ""}</dl>`;
+    <dt>Load</dt><dd>${esc(last.load)}</dd>${last.poe != null ? `<dt>PoE draw</dt><dd>${esc(last.poe)} W</dd>` : ""}${added}</dl>`;
 }
 function srvFacts(s) {  // works on raw results and on averaged steps (which carry n = results, d = no reply, max)
   const l = s.series.at(-1), cnt = x => x.n ?? 1, downs = x => x.d ?? (x.ms == null ? 1 : 0), w = x => cnt(x) - downs(x), up = s.series.filter(x => x.ms != null);
@@ -1202,7 +1218,177 @@ document.addEventListener("click", e => { if (!$("#um").hidden && !e.target.clos
 document.addEventListener("keydown", e => { if (e.key === "Escape") $("#um").hidden = true; });
 
 // settings dialog
-const clearNotes = () => ["mmsg", "umsg", "ud-err", "imsg", "amsg", "hkmsg", "kerr", "bmsg", "nmsg", "ndmsg", "nd-err", "pd-msg", "sso-umsg", "sso-msg", "od-err", "perr", "uerr", "st-msg"].forEach(i => note("#" + i, ""));
+// Backup: download the settings, restore from a file, a snapshot or the share, and the automatic backups
+const saveBlob = async (url, fallback) => {  // fetches a file with the sign-in and hands it to the browser as a download
+  const r = await fetch(url);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Couldn't get the backup.");
+  const name = ((r.headers.get("Content-Disposition") || "").match(/filename="?([^";]+)"?/) || [])[1] || fallback, u = URL.createObjectURL(await r.blob());
+  const a = Object.assign(document.createElement("a"), {href: u, download: name}); document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 10000); return name;
+};
+const WD = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const abWhen = c => (c.freq === "daily" ? "every day" : c.freq === "weekly" ? `every ${WD[c.weekday]}` : c.freq === "biweekly" ? `every other ${WD[c.weekday]}` : `on day ${c.day} of each month`) + ` at ${c.at}`;
+const abKeep = k => k.mode === "forever" ? "kept forever" : k.mode === "count" ? `the latest ${k.n} kept` : `kept for ${k.n} ${k.n === 1 ? k.unit.replace(/s$/, "") : k.unit}`;
+const when = ts => { const d = new Date(ts * 1000); return d.toLocaleString([], {weekday: "short", ...(d.getFullYear() === new Date().getFullYear() ? {} : {year: "numeric"}), month: "short", day: "numeric", hour: "numeric", minute: "2-digit"}); };
+const pl = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const ago = ts => { const d = Math.floor((Date.now() / 1000 - ts) / 86400); return d < 1 ? "Today" : d === 1 ? "Yesterday" : d < 14 ? `${d} days ago` : d < 60 ? `${Math.floor(d / 7)} weeks ago` : d < 730 ? `${Math.floor(d / 30)} months ago` : `${Math.floor(d / 365)} years ago`; };
+let bkFile = null;
+const bkReset = () => { bkFile = null; $("#bk-sum").hidden = true; $("#bk-file").value = ""; };
+const bkDevs = i => { const b = i.devices_by || {}, w = [b.unifi && `${b.unifi} added by UniFi`, b.manual && `${b.manual} by hand`, b.config && `${b.config} from config.json`, b.unknown && `${b.unknown} unknown`].filter(Boolean); return `${i.devices}` + (w.length ? ` (${w.join(", ")})` : ""); };
+const bkRows = (i, name) => {  // what a backup holds, as the rows of a <dl>
+  const row = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`, ab = i.autobackup;
+  return (name ? row("File", esc(name)) : "") + row("Made", i.created ? esc(when(i.created)) + (i.version ? ` by Beacon ${esc(i.version)}` : "") : "–")
+    + row("Network devices", esc(bkDevs(i))) + row("Servers", i.servers) + row("Apps", i.apps) + row("Accounts", i.users) + row("UniFi sites", i.sites)
+    + row("Also", esc([i.notify && "notifications", i.sso && "single sign-on", ab && "backup settings", i.hostkeys && `${i.hostkeys} pinned SSH keys`, i.icons && `${i.icons} app pictures`, i.avatars && `${i.avatars} profile pictures`].filter(Boolean).join(", ") || "–"));
+};
+const bkWarn = j => (j.signed_out ? "Your own account isn't an administrator in this backup, so you will be signed out and need an account from the backup. " : "") + "Restoring replaces the settings listed above, including accounts and passwords." + (j.info.net_off ? " Backups to the network share stay switched off until you turn them on again." : "");
+const bkLeft = j => j.left.length ? "Not in this backup, so left as they are: " + j.left.join(", ") + "." : "";
+$("#bk-dl").onclick = async () => { try { note("#bk-msg", "Backup downloaded: " + await saveBlob("/api/backup", "beacon-backup.zip")); } catch (e) { note("#bk-msg", e.message, 8000); } };
+$("#bk-pick").onclick = () => $("#bk-file").click();
+$("#bk-x").onclick = bkReset;
+$("#bk-file").onchange = async () => {
+  const f = $("#bk-file").files[0]; if (!f) return;
+  bkFile = null; $("#bk-sum").hidden = true;
+  try {
+    const j = await api("POST", "/api/backup/restore?dry=1", f); bkFile = f;
+    $("#bk-dl2").innerHTML = bkRows(j.info, f.name); $("#bk-warn").textContent = bkWarn(j); $("#bk-left").textContent = bkLeft(j); $("#bk-sum").hidden = false;
+  } catch (e) { note("#bk-msg", e.message, 9000); }
+};
+$("#bk-go").onclick = async () => {
+  if (!bkFile) return;
+  $("#bk-go").disabled = true;
+  try {
+    const j = await api("POST", "/api/backup/restore", bkFile);
+    $("#bk-sum").hidden = true; note("#bk-msg", "Restored. " + (j.signed_out ? "Sign in with an account from the backup. " : "") + "Your previous settings are saved as /data/backups/" + j.safety + ".", 60000);
+    setTimeout(() => location.reload(), 4000);
+  } catch (e) { note("#bk-msg", e.message, 9000); }
+  $("#bk-go").disabled = false;
+};
+
+// The "Backups" window: every backup on this server or on the network share, to download, restore or delete
+let bdSrc = "local", bdItems = [], bdSlug = "", bdAB = null, bdBusy = false;
+const KIND = {auto: ["Automatic", "auto"], manual: ["Manual", ""], "before-restore": ["Before a restore", "pre"]};
+async function bdLoad() {
+  $("#bd-msg").textContent = ""; $("#bd-foot").textContent = "";
+  $("#bd-body").innerHTML = `<p class="mute" style="padding:1rem 0">${bdSrc === "net" ? "Connecting to the share…" : "Loading…"}</p>`;
+  document.querySelectorAll("#bd .seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.src === bdSrc)));
+  try {
+    bdAB = await api("GET", "/api/autobackup");
+    $("#bd-now").disabled = bdSrc === "net" && !bdAB.network.host;
+    if (bdSrc === "net" && !bdAB.network.host) {  // nothing to list yet
+      $("#bd-body").innerHTML = `<p class="mute" style="padding:1rem 0 .4rem">No network share is set up yet. Add one (SMB, FTP or FTPS) in Settings &gt; Backup to keep copies of your backups off this server.</p><p><button id="bd-set">Set it up</button></p>`;
+      $("#bd-set").onclick = () => { $("#bd").close(); $("#ab-n").scrollIntoView({block: "center"}); $("#ab-n-host").focus(); };
+      return;
+    }
+    const j = await api("GET", bdSrc === "net" ? "/api/backups/net" : "/api/backups");
+    bdItems = j.items; bdSlug = j.slug || ""; bdDraw(j);
+  } catch (e) {
+    $("#bd-body").innerHTML = `<p class="bad" style="padding:1rem 0 .4rem">${esc(e.message)}</p><p><button id="bd-retry">Try again</button></p>`; $("#bd-retry").onclick = bdLoad;
+  }
+}
+function bdDraw(j) {
+  const c = bdAB[bdSrc === "net" ? "network" : "local"], on = c.enabled && (bdSrc === "local" || c.host);
+  $("#bd-body").innerHTML = bdItems.length ? bdItems.map((x, i) => {
+    const [kl, kc] = KIND[x.kind] || [x.kind, ""], inf = x.info, what = bdSrc === "net" ? (x.slug !== bdSlug ? `From “${esc(x.slug)}”` : "") : inf ? [inf.devices != null && pl(inf.devices, "device"), inf.servers != null && pl(inf.servers, "server"), inf.apps != null && pl(inf.apps, "app"), inf.users != null && pl(inf.users, "account")].filter(Boolean).join(" · ") + (inf.version ? ` · v${esc(inf.version)}` : "") : "Can't be read";
+    return `<div class="bkr" data-i="${i}"><div><b>${esc(when(x.ts))}</b><small>${esc(ago(x.ts))}</small></div><span class="tag ${kc}">${kl}</span><span class="bkc">${what}</span><span class="bks">${x.size >= 0 ? bytes(x.size) : ""}</span><span class="bka"><button data-a="dl">Download</button><button data-a="rs">Restore</button><button data-a="rm">Delete</button></span></div>`;
+  }).join("") : `<p class="mute" style="padding:1rem 0">${bdSrc === "net" ? "No backups on the share yet." : "No backups on this server yet."} ${on ? "The next automatic one is on " + esc(c.next_text) + "." : "Press Back up now to make one."}</p>`;
+  $("#bd-foot").textContent = `${bdItems.length} ${bdItems.length === 1 ? "backup" : "backups"}${j.size != null ? " · " + bytes(j.size) : ""} · ` + (on ? `Automatic: ${abWhen(c)}, ${abKeep(c.keep)}${c.next_text ? " · next " + c.next_text : ""} (server time)` : "Automatic backups are off");
+  $("#bd-now").textContent = bdSrc === "net" ? "Back up to the share now" : "Back up now";
+}
+function bdOpen() { bdSrc = "local"; if (!$("#bd").open) $("#bd").showModal(); bdLoad(); }
+$("#bd-open").onclick = bdOpen;
+$("#bd-x").onclick = () => $("#bd").close();
+document.querySelectorAll("#bd .seg button").forEach(b => b.onclick = () => { if (bdBusy) return; bdSrc = b.dataset.src; bdLoad(); });
+$("#bd-now").onclick = async () => {
+  if (bdBusy) return; bdBusy = true; const t = bdSrc === "net" ? "network" : "local", btn = $("#bd-now"), was = btn.textContent;
+  btn.disabled = true; btn.textContent = bdSrc === "net" ? "Sending…" : "Backing up…";
+  try { const r = await api("POST", "/api/backups/run", {target: t}); note("#bd-msg", "Backup made: " + r.name + (r.warn ? ". " + r.warn : ""), 8000); bdBusy = false; await bdLoad(); }
+  catch (e) { note("#bd-msg", e.message, 9000); }
+  bdBusy = false; btn.disabled = false; btn.textContent = was;
+};
+$("#bd-body").onclick = async e => {
+  const b = e.target.closest("button[data-a]"), row = b && b.closest(".bkr"); if (!b || !row || bdBusy) return;
+  const x = bdItems[+row.dataset.i];
+  if (b.dataset.a === "dl") {
+    try { await saveBlob(`/api/backups/file?source=${bdSrc}&name=${encodeURIComponent(x.name)}`, x.name); note("#bd-msg", "Downloaded " + x.name); } catch (er) { note("#bd-msg", er.message, 9000); }
+  } else if (b.dataset.a === "rm") {
+    if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Sure?"; setTimeout(() => { if (b.isConnected) { b.dataset.sure = ""; b.textContent = "Delete"; } }, 4000); return; }
+    try { await api("POST", "/api/backups/delete", {source: bdSrc, name: x.name}); note("#bd-msg", "Deleted " + x.name); await bdLoad(); } catch (er) { note("#bd-msg", er.message, 9000); }
+  } else bdRestore(x);
+};
+async function bdRestore(x) {  // the same preview and confirmation as restoring from a file, inside the window
+  $("#bd-msg").textContent = "";
+  try {
+    const j = await api("POST", "/api/backups/restore", {source: bdSrc, name: x.name, dry: true});
+    $("#bd-body").innerHTML = `<h4 style="margin:.2rem 0 .3rem">Restore from ${esc(when(x.ts))}</h4><dl style="margin:.4rem 0">${bkRows(j.info)}</dl><p class="bad" style="margin:.3rem 0;font-weight:400">${esc(bkWarn(j))}</p><p class="mute" style="margin:.3rem 0">${esc(bkLeft(j))} A copy of your current settings is saved first.</p><div style="display:flex;gap:.6rem;margin:.6rem 0 1rem"><button id="bd-go" class="pri">Restore</button><button id="bd-back">Back</button></div>`;
+    $("#bd-back").onclick = bdLoad;
+    $("#bd-go").onclick = async () => {
+      $("#bd-go").disabled = true;
+      try { const r = await api("POST", "/api/backups/restore", {source: bdSrc, name: x.name}); $("#bd-body").innerHTML = `<p style="padding:1rem 0">Restored. ${r.signed_out ? "Sign in with an account from the backup. " : ""}Your previous settings are saved as ${esc(r.safety)}. Reloading…</p>`; setTimeout(() => location.reload(), 3000); }
+      catch (er) { note("#bd-msg", er.message, 9000); $("#bd-go").disabled = false; }
+    };
+  } catch (er) { note("#bd-msg", er.message, 9000); }
+}
+
+// Automatic backups: the two schedules on the Backup page
+const abSched = p => `<label class="chk"><input type="checkbox" id="ab-${p}-on"> ${p === "l" ? "Back up automatically" : "Send backups to the share automatically"}</label>
+<div class="abr">Every <select id="ab-${p}-freq"><option value="daily">day</option><option value="weekly">week</option><option value="biweekly">2 weeks</option><option value="monthly">month</option></select>
+<span id="ab-${p}-wk" class="abr">on <select id="ab-${p}-wd">${WD.map((d, i) => `<option value="${i}">${d}</option>`).join("")}</select></span>
+<span id="ab-${p}-md" class="abr">on day <select id="ab-${p}-day">${Array.from({length: 28}, (_, i) => `<option>${i + 1}</option>`).join("")}</select></span> at <input type="time" id="ab-${p}-at"></div>
+<div class="abr">Keep <select id="ab-${p}-km"><option value="forever">forever</option><option value="age">for</option><option value="count">only the latest</option></select>
+<input type="number" id="ab-${p}-kn" min="1" style="width:5rem!important"><span id="ab-${p}-ka" class="abr"><select id="ab-${p}-ku"><option value="days">days</option><option value="weeks">weeks</option><option value="months">months</option><option value="years">years</option></select></span><span id="ab-${p}-kc">backups</span></div>
+<p id="ab-${p}-st" class="mute" style="margin:0"></p>`;
+$("#ab-l").innerHTML = abSched("l");
+$("#ab-n").innerHTML = `<label>Protocol <select id="ab-n-proto"><option value="smb">SMB (Windows or Samba share)</option><option value="ftp">FTP</option><option value="ftps">FTPS (FTP over TLS)</option></select></label>
+<label>Server <input id="ab-n-host" autocomplete="off" placeholder="nas.local or 192.168.1.50"></label>
+<label>Port <input id="ab-n-port" type="number" min="1" max="65535"></label>
+<label id="ab-n-shr">Share <input id="ab-n-share" autocomplete="off" placeholder="backups"></label>
+<label>Folder <input id="ab-n-folder" autocomplete="off" placeholder="beacon"></label>
+<label>User name <input id="ab-n-user" autocomplete="off"></label>
+<label>Password <input id="ab-n-pw" type="password" autocomplete="new-password"></label>
+<label id="ab-n-dom">Domain <input id="ab-n-domain" autocomplete="off" placeholder="optional"></label>
+<label class="chk" id="ab-n-ver"><input type="checkbox" id="ab-n-verify"> Check the server's certificate</label>
+<p id="ab-n-smbwarn" class="bad" style="margin:0;font-weight:400" hidden>SMB isn't available in this Beacon (the smbprotocol package is missing).</p>
+<p class="mute" style="margin:0">Use a separate folder for each Beacon. Backups made by hand are never removed by the retention below.</p>` + abSched("n");
+const abShow = p => {  // only the controls that matter for what is chosen
+  const f = $(`#ab-${p}-freq`).value, km = $(`#ab-${p}-km`).value;
+  $(`#ab-${p}-wk`).hidden = !(f === "weekly" || f === "biweekly"); $(`#ab-${p}-md`).hidden = f !== "monthly";
+  $(`#ab-${p}-ka`).hidden = km !== "age"; $(`#ab-${p}-kn`).hidden = km === "forever"; $(`#ab-${p}-kc`).hidden = km !== "count";
+  const one = +$(`#ab-${p}-kn`).value === 1; $(`#ab-${p}-ku`).querySelectorAll("option").forEach(o => o.textContent = one ? o.value.slice(0, -1) : o.value); $(`#ab-${p}-kc`).textContent = one ? "backup" : "backups";
+  if (p === "n") { const pr = $("#ab-n-proto").value; $("#ab-n-shr").hidden = $("#ab-n-dom").hidden = pr !== "smb"; $("#ab-n-ver").hidden = pr !== "ftps"; $("#ab-n-port").placeholder = pr === "smb" ? "445" : "21"; }
+};
+["l", "n"].forEach(p => { ["freq", "km"].forEach(k => $(`#ab-${p}-${k}`).onchange = () => abShow(p)); $(`#ab-${p}-kn`).oninput = () => abShow(p); });
+$("#ab-n-proto").onchange = () => abShow("n");
+const abFill = (p, c, j) => {
+  $(`#ab-${p}-on`).checked = c.enabled; $(`#ab-${p}-freq`).value = c.freq; $(`#ab-${p}-wd`).value = c.weekday; $(`#ab-${p}-day`).value = c.day; $(`#ab-${p}-at`).value = c.at;
+  $(`#ab-${p}-km`).value = c.keep.mode; $(`#ab-${p}-kn`).value = c.keep.n; $(`#ab-${p}-ku`).value = c.keep.unit;
+  const bits = [c.last_text ? `Last backup: ${c.last_text}${c.last_size ? " (" + bytes(c.last_size) + ")" : ""}` : "No backup yet", c.next_text ? `Next: ${c.next_text}` : "", `server time is ${j.server_time}`].filter(Boolean);
+  $(`#ab-${p}-st`).textContent = bits.join(" · ") + ".";
+  if (c.last_error) { const e = document.createElement("span"); e.className = "bad"; e.textContent = " The last attempt failed: " + c.last_error; $(`#ab-${p}-st`).append(e); }
+  else if (c.last_warn) $(`#ab-${p}-st`).append(" " + c.last_warn);
+  if (p === "n") {
+    $("#ab-n-proto").value = c.protocol; $("#ab-n-host").value = c.host; $("#ab-n-port").value = c.port || ""; $("#ab-n-share").value = c.share; $("#ab-n-folder").value = c.folder; $("#ab-n-user").value = c.user; $("#ab-n-pw").value = "";
+    $("#ab-n-pw").placeholder = c.has_password ? "(saved)" : ""; $("#ab-n-domain").value = c.domain; $("#ab-n-verify").checked = c.verify; $("#ab-n-smbwarn").hidden = j.smb;
+  }
+  abShow(p);
+};
+async function abLoad() { try { const j = await api("GET", "/api/autobackup"); abFill("l", j.local, j); abFill("n", j.network, j); } catch (e) { note("#ab-l-msg", e.message, 8000); } }
+const abRead = p => ({enabled: $(`#ab-${p}-on`).checked, freq: $(`#ab-${p}-freq`).value, weekday: +$(`#ab-${p}-wd`).value, day: +$(`#ab-${p}-day`).value, at: $(`#ab-${p}-at`).value, keep: {mode: $(`#ab-${p}-km`).value, n: +$(`#ab-${p}-kn`).value || 1, unit: $(`#ab-${p}-ku`).value}});
+const abShare = () => ({protocol: $("#ab-n-proto").value, host: $("#ab-n-host").value, port: +$("#ab-n-port").value || 0, share: $("#ab-n-share").value, folder: $("#ab-n-folder").value, user: $("#ab-n-user").value, password: $("#ab-n-pw").value, domain: $("#ab-n-domain").value, verify: $("#ab-n-verify").checked});
+async function abSave(p) {
+  const t = p === "l" ? "local" : "network";
+  try { const j = await api("PUT", "/api/autobackup", {[t]: p === "l" ? abRead("l") : {...abRead("n"), ...abShare()}}); abFill("l", j.local, j); abFill("n", j.network, j); note(`#ab-${p}-msg`, "Saved."); }
+  catch (e) { note(`#ab-${p}-msg`, e.message, 9000); }
+}
+$("#ab-l-save").onclick = () => abSave("l"); $("#ab-n-save").onclick = () => abSave("n");
+$("#ab-n-test").onclick = async () => {
+  $("#ab-n-test").disabled = true; note("#ab-n-msg", "Trying…", 30000);
+  try { const j = await api("POST", "/api/autobackup/test", abShare()); note("#ab-n-msg", `Connected. ${j.found ? j.found + (j.found === 1 ? " backup" : " backups") + " already there." : "Nothing there yet."}`, 9000); }
+  catch (e) { note("#ab-n-msg", e.message, 12000); }
+  $("#ab-n-test").disabled = false;
+};
+
+const clearNotes = () => ["mmsg", "umsg", "ud-err", "imsg", "amsg", "hkmsg", "kerr", "bmsg", "nmsg", "ndmsg", "nd-err", "pd-msg", "sso-umsg", "sso-msg", "od-err", "perr", "uerr", "st-msg", "bk-msg", "ab-l-msg", "ab-n-msg"].forEach(i => note("#" + i, ""));
 function showSec(s) {
   clearNotes();
   $("#sd").querySelectorAll("[data-s]").forEach(e => e.tagName === "SECTION" ? e.hidden = e.dataset.s !== s : e.setAttribute("aria-current", e.dataset.s === s));
@@ -1211,10 +1397,10 @@ function showSec(s) {
   if (s === "notify") loadNotify();
   if (s === "sso") loadSso();
   if (s === "users") loadUsers();
-  if (s === "fb") fbInit();
   if (s === "about" && can(3)) loadStorage();
   if (s === "sec") { $("#idle").value = IDLE; note("#imsg", ""); api("GET", "/api/security").then(r => { $("#att").value = r.max_attempts; }).catch(() => {}); }
   if (s === "brand") fillBrand();
+  if (s === "backup") { bkReset(); abLoad(); }
 }
 function openSettings(s = "look") {
   $("#sn").querySelectorAll("button").forEach(b => b.hidden = b.dataset.r === "3" ? !can(3) : b.dataset.r === "ng" ? !ME || ME.role === "guest" : false);

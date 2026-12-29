@@ -2,3 +2,4 @@ flask>=3.0
 paramiko>=3.4
 gunicorn>=22.0
 pyjwt[crypto]>=2.8
+smbprotocol>=1.13
