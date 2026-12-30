@@ -28,6 +28,9 @@ class H(BaseHTTPRequestHandler):
         u = u[len(c["base"]):]
         pages = {"/v1/info": {"applicationVersion": c["ver"]}, "/v1/sites": {"data": [{"id": SITE, "internalReference": "default", "name": "Default"}], "totalCount": 1},
                  f"/v1/sites/{SITE}/devices": {"data": c["devs"], "totalCount": len(c["devs"])}, f"/v1/sites/{SITE}/clients": {"data": c["clients"], "totalCount": len(c["clients"])}}
+        net = f"/v1/sites/{SITE}/networks"
+        if c.get("lan") and u == net: return self.send(200, {"data": [{"id": "iot", "management": "GATEWAY", "vlanId": 20}, {"id": "main", "management": "GATEWAY", "vlanId": 1, "default": True}], "totalCount": 2})
+        if c.get("lan") and u.startswith(net + "/"): return self.send(200, {"ipv4Configuration": {"hostIpAddress": c["lan"] if u.endswith("main") else "10.20.0.1"}})
         if u in pages: return self.send(200, pages[u])
         if u.endswith("/statistics/latest"): return self.send(200, STATS)
         self.send(404, {})
@@ -177,6 +180,32 @@ chk("and the next time is six hours on", abs(a.get("/api/unifi").get_json()["dis
 put([one], discover={"enabled": False}); S1.cfg["devs"].append(dev("n7", "Off AP", "10.0.0.11", ["accessPoint"])); m.dtick(time.time() + 99 * 3600)
 chk("switched off, nothing is added on a schedule", [d["name"] for d in m.devices() if d["name"] == "Off AP"], [])
 chk("but a manual check still works", [x["name"] for x in a.post("/api/unifi/discover").get_json()["added"]], ["Off AP"])
+
+print("== a gateway is known by its LAN address, not its WAN one ==")
+gw = dev("gw-id", "Firewall", "8.8.4.4", ["switching"]); gw["model"] = "UDM-Pro"
+S1.cfg["devs"] = [gw]; S1.cfg["lan"] = "10.0.0.1"; m.UF["lan"].clear(); put([one])
+for d in m.devices(): a.delete("/api/devices/" + d["name"])
+a.post("/api/unifi/forget")
+F = lambda: {d["name"]: d for d in m.devices()}["Firewall"]
+chk("discovery adds the LAN address of the default network", [x["host"] for x in a.post("/api/unifi/discover").get_json()["added"]], ["10.0.0.1"])
+chk("and statistics still arrive", (cycle(), last("Firewall")["cpu"]), ([], 4.8))
+m.save_items("devices", [{"name": "Firewall", "host": "8.8.4.4", "source": "unifi"}]); cycle()
+chk("an entry saved with the WAN address is moved", F()["host"], "10.0.0.1")
+m.save_items("devices", [{"name": "Firewall", "host": "1.1.1.1", "source": "unifi"}]); cycle()
+chk("so is one whose WAN address has since changed", F()["host"], "10.0.0.1")
+a.put("/api/devices/Firewall", json={"name": "Firewall", "host": "10.0.20.1"}); cycle()
+chk("an address set by hand stays, with statistics", (F()["host"], last("Firewall")["cpu"]), ("10.0.20.1", 4.8))
+chk("and discovery doesn't add it twice", a.post("/api/unifi/discover").get_json()["added"], [])
+chk("a backup keeps the link", m.bk_items("devices.json", [F()], False)[0].get("unifi_id"), "gw-id")
+a.delete("/api/devices/Firewall")
+chk("removed by hand, it stays removed", a.post("/api/unifi/discover").get_json()["added"], [])
+a.post("/api/unifi/forget"); S1.cfg["lan"] = None; m.UF["lan"].clear()
+r = a.post("/api/unifi/discover").get_json()
+chk("with no LAN address the WAN one is never stored, and it says why", (r["added"], "LAN address" in r["errors"].get("Home", "")), ([], True))
+m.ssh_run = lambda d: (_ for _ in ()).throw(AssertionError("SSH was tried"))
+m.poll({"name": "Far", "host": "8.8.4.4", "source": "unifi"})
+chk("no SSH to a public address", "public address" in last("Far")["error"], True)
+put([one])
 
 print("== the old way still works alongside ==")
 os.environ.update(UNIFI_URL=url(S2), UNIFI_API_KEY="key-two")

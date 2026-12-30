@@ -11,7 +11,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
 DATA = os.environ.get("DATA_DIR", "/data")
-VERSION = "1.1.0"
+VERSION = "1.1.2"
 CFG, SET, DB, DEV, SRV, UNIF = (os.path.join(DATA, n) for n in ("config.json", "settings.json", "stats.db", "devices.json", "servers.json", "unifi.json"))
 # Read-only /proc reads work on every UniFi device; mca-dump adds model/firmware/client count where present.
 CMD = "for f in uptime loadavg meminfo stat net/dev; do echo @@$f; cat /proc/$f; done; echo @@mca; mca-dump 2>/dev/null"
@@ -294,6 +294,8 @@ HOSTKEY_MSG = "The device's SSH host key has changed, so Beacon did not connect.
 
 
 def poll(d):
+    if d.get("source") == "unifi" and public_ip(d["host"]):  # discovered by WAN address: don't send the SSH login out over the internet
+        return save_sample(d["name"], {"ts": time.time(), "error": "This is a public address, so Beacon won't try SSH on it. Edit the device and enter its LAN IP."})
     try:
         r = parse(ssh_run(d), d)
     except (KeyError, IndexError):
@@ -309,7 +311,7 @@ def poll(d):
 # (or one more from UNIFI_URL and UNIFI_API_KEY). With none set up everything is polled over SSH as before.
 RATE_MUL = 1  # the API's uplink rates are read as bits per second (a third-party client documents them so; UniFi's own spec doesn't say). Use 8 if they turn out to be bytes.
 API_NAMES = {}  # device name -> id of the site that answered for it last cycle
-UF = {"conn": {}, "state": {}}  # per site id: where its API lives and how the last check went
+UF = {"conn": {}, "state": {}, "lan": {}}  # per site id: where its API lives and how the last check went
 dlock = threading.Lock()  # one device check at a time
 
 
@@ -444,15 +446,81 @@ def unifi_connect(c, cache=True):  # finds the API's base path and the site, the
     return base, site["id"], ver, kind
 
 
+def public_ip(h):  # a literal internet address (a hostname or a private address is not)
+    try:
+        return ipaddress.ip_address(h).is_global
+    except ValueError:
+        return False
+
+
+def lan_ip(c, base, site):  # the gateway's own address on the main network, from the site's network list; "" when the controller can't say
+    key, hit = (base, site), UF["lan"].get(c["id"])
+    if hit and hit[0] == key and time.time() - hit[2] < (3600 if hit[1] else 300):
+        return hit[1]
+    found = ""
+    try:
+        nets = [n for n in unifi_all(c, base, f"/v1/sites/{site}/networks") if n.get("management") == "GATEWAY" and n.get("enabled") is not False]
+        for n in sorted(nets, key=lambda n: (not n.get("default"), whole(n.get("vlanId"), 9999, 0, 9999))):  # the default network first, then the lowest VLAN
+            v4 = unifi_get(c, base, f"/v1/sites/{site}/networks/{n['id']}").get("ipv4Configuration")
+            try:
+                ip = ipaddress.IPv4Address(str((v4 or {}).get("hostIpAddress")))
+            except ValueError:
+                continue
+            if ip.is_private:
+                found = str(ip)
+                break
+    except (UnifiError, KeyError, TypeError, AttributeError):
+        pass  # older Network versions have no network list; the device list still works
+    UF["lan"][c["id"]] = (key, found, time.time())
+    return found
+
+
+def unifi_devices(c, base, site):  # the controller's device list. It gives a gateway's WAN address, so that is swapped for its LAN one (the old one is kept as wanIp)
+    out = unifi_all(c, base, f"/v1/sites/{site}/devices")
+    for x in out:
+        if dev_kind(x.get("model"), x.get("features")) == "gateway":
+            wan = x.get("ipAddress") or ""
+            lan = lan_ip(c, base, site)
+            x.update(gateway=True, wanIp=wan, lan=bool(lan), ipAddress=lan or ("" if public_ip(wan) else wan))  # never hand on a public address
+    return out
+
+
+def link(c, mine):  # remembers which controller device each entry is, so its address can be changed, and moves a gateway off its WAN address
+    with jlock:
+        lst, changed = items("devices"), False
+        for d in lst:
+            x = mine.get(d["name"])
+            if not x:
+                continue
+            new = {**d, "unifi_id": x["id"], "unifi_site": c["id"]}
+            if x.get("gateway"):
+                new["gateway"] = True
+                if x["lan"] and d.get("source") == "unifi" and (d["host"] == x["wanIp"] or public_ip(d["host"])):
+                    new["host"] = x["ipAddress"]
+            if new != d:
+                d.update(new)
+                changed = True
+        if changed:
+            save_items("devices", lst)
+
+
 def unifi_read(c, devs, ex):  # {device name: (controller's device record, its latest statistics or an error text, wireless client count or None)}
     base, site, ver, kind = unifi_connect(c)
-    ctl = {x["ipAddress"]: x for x in unifi_all(c, base, f"/v1/sites/{site}/devices") if x.get("ipAddress")}
+    found = unifi_devices(c, base, site)
+    ids = {x["id"]: x for x in found}
+    ctl = {x["wanIp"]: x for x in found if x.get("wanIp")}  # entries saved with a gateway's WAN address still match
+    ctl.update({x["ipAddress"]: x for x in found if x.get("ipAddress")})
+    live = {s["id"] for s in unifi_sites()}
     mine = {}
-    for d in devs:  # the controller's devices are matched to your list by IP address
-        ip = addr(d["host"])
-        if ip in ctl:
-            mine[d["name"]] = ctl[ip]
-
+    for d in devs:  # matched by the controller's own id once known, else by IP address
+        x = ids.get(d.get("unifi_id"))
+        if not x and (d.get("unifi_site") not in live or d.get("unifi_site") == c["id"]):  # another site's device may share a LAN address
+            x = ctl.get(addr(d["host"]))
+            if not x and public_ip(d["host"]):  # a gateway whose WAN address has changed since it was added
+                x = next((g for g in found if g.get("gateway") and g.get("name") == d["name"]), None)
+        if x:
+            mine[d["name"]] = x
+    link(c, mine)
     def stats(name):
         try:
             return unifi_get(c, base, f"/v1/sites/{site}/devices/{mine[name]['id']}/statistics/latest")
@@ -467,7 +535,7 @@ def unifi_read(c, devs, ex):  # {device name: (controller's device record, its l
         except UnifiError as e:
             warn = "Client counts are missing: " + str(e)
     now = time.time()
-    UF["state"][c["id"]] = {"ok": True, "version": ver, "kind": kind, "devices": len(ctl), "matched": len(mine), "warn": warn, "last_ok": now, "ts": now}
+    UF["state"][c["id"]] = {"ok": True, "version": ver, "kind": kind, "devices": len(found), "matched": len(mine), "warn": warn, "last_ok": now, "ts": now}
     return {n: (x, got[n], counts.get(x["id"], 0) if ap(x) and not warn else None) for n, x in mine.items()}
 
 
@@ -511,6 +579,7 @@ def poll_unifi(devs, ex):  # saves a sample for every device a site knows about 
     for k in [k for k in UF["state"] if k not in {c["id"] for c in unifi_sites()}]:  # a removed site is forgotten
         UF["state"].pop(k, None)
         UF["conn"].pop(k, None)
+        UF["lan"].pop(k, None)
     notify_prune("unifi", {c["name"] for c in unifi_sites()})
 
     def one(name):
@@ -545,22 +614,35 @@ def discover():  # adds devices the sites know about that aren't in the list yet
     for c in unifi_sites():
         try:
             base, site, ver, kind = unifi_connect(c)
-            found += [(c["name"], x) for x in unifi_all(c, base, f"/v1/sites/{site}/devices")]
+            found += [(c, x) for x in unifi_devices(c, base, site)]
         except (UnifiError, KeyError, TypeError, AttributeError) as e:
             errs[c["name"]] = str(e) if isinstance(e, UnifiError) else "Unexpected reply from the controller."
     added = []
     with jlock:
         lst, skip = items("devices"), set(unifi_saved()["ignored"])
-        known, names = {addr(d["host"]) for d in lst}, {d["name"] for d in lst}
-        for site, x in found:
-            ip = x.get("ipAddress")
-            if not ip or ip in known or ip in skip or not HOST.match(ip):
+        ids, names = {d.get("unifi_id") for d in lst}, {d["name"] for d in lst}
+        known = {}  # address -> the site it was matched to, if any
+        for d in lst:
+            known[addr(d["host"])] = d.get("unifi_site")
+        for c, x in found:
+            site, ip, i = c["name"], x.get("ipAddress"), x.get("id")
+            if i in ids or i in skip or x.get("wanIp") in skip or x.get("wanIp") in known:
+                continue
+            if not ip:
+                if x.get("gateway") and str(x.get("name"))[:60] not in names:
+                    errs.setdefault(site, f"{x.get('name') or 'The gateway'} wasn't added: the controller didn't give its LAN address. Add it by hand under the same name.")
+                continue
+            taken = ip in known and not (x.get("gateway") and known[ip] not in (None, c["id"]))  # two sites' gateways can both be 192.168.1.1
+            if taken or ip in skip or not HOST.match(ip):
                 continue
             name = (str(x.get("name") or x.get("model") or ip).strip() or ip)[:60]
-            if name in names:  # a clash: tell them apart by address
+            if name in names:  # a clash: tell them apart by address, and by site if that isn't enough
                 name = f"{name[:50]} ({ip})"
-            lst.append({"name": name, "host": ip, "source": "unifi", "source_site": site})
-            known.add(ip)
+                if name in names:
+                    name = f"{name[:45]} ({site[:12]})"
+            lst.append({"name": name, "host": ip, "source": "unifi", "source_site": site, **({"unifi_id": i, "unifi_site": c["id"]} if i else {}), **({"gateway": True} if x.get("gateway") else {})})
+            known[ip] = c["id"]
+            ids.add(i)
             names.add(name)
             added.append({"name": name, "host": ip, "site": site})
         if added:
@@ -899,6 +981,7 @@ def set_unifi():  # replaces the list of sites and the schedule; a blank API key
     write_private(UNIF, raw)
     for k in [k for k in UF["conn"] if k not in ids | {"env"}]:
         UF["conn"].pop(k, None)
+        UF["lan"].pop(k, None)
         UF["state"].pop(k, None)
     wake.set()
     return jsonify(ok=True)
@@ -1930,6 +2013,9 @@ def edit_item(kind, old):
         return bad("Not found.", 404)
     if name != old and any(d["name"] == name for d in lst):
         return bad("That name is already in use.")
+    if host != cur["host"] and not cur.get("gateway"):
+        cur.pop("unifi_id", None)  # a new address means a different device; a gateway stays linked, whatever address you give it
+        cur.pop("unifi_site", None)
     cur.update(name=name, host=host, **extra(kind))
     save_items(kind, lst)
     if kind == "devices":
@@ -1950,6 +2036,8 @@ def delete_item(kind, name):
     save_items(kind, [d for d in items(kind) if d["name"] != name])
     if kind == "devices" and gone:
         ignore(gone["host"], True)
+        if gone.get("gateway") and gone.get("unifi_id"):
+            ignore(gone["unifi_id"], True)  # its address here may not be one the controller knows
     sql(f"DELETE FROM {TABLES[kind][0]} WHERE dev=?", (name,))
     prev.pop(name, None)
     return jsonify(ok=True)
@@ -2480,8 +2568,9 @@ def bk_items(name, v, server):  # the device or server list, cut down to what Be
                 e["port"] = d["port"]
             if d.get("source") in ("manual", "unifi", "config"):
                 e["source"] = d["source"]
-            if isinstance(d.get("source_site"), str) and d["source_site"]:
-                e["source_site"] = d["source_site"][:40]
+            e.update({k: d[k][:m] for k, m in (("source_site", 40), ("unifi_id", 64), ("unifi_site", 64)) if isinstance(d.get(k), str) and d[k]})
+            if d.get("gateway") is True:
+                e["gateway"] = True
         out.append(e)
     return out
 
