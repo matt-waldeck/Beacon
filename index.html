@@ -122,7 +122,7 @@ body.listy #grid{flex:none}
 #lpanel{display:none}body.listy #lpanel{display:flex;flex:1 0 18rem;min-height:0;margin-top:12px}
 #lpanel>.tile{flex:1;min-width:0}
 .tile.list .items{flex:1;min-height:0;overflow:auto}
-body:not(.r-admin) .adm{display:none}body:not(.r-admin):not(.r-user) .edt{display:none}
+body:not(.r-admin) .adm{display:none}body:not(.r-admin):not(.r-user) .edt{display:none}body.r-guest .acct{display:none}
 .apps .lh,.apps .lr{grid-template-columns:minmax(0,2fr) minmax(0,3fr) 4.5rem}
 .ar{cursor:pointer}a.nm{color:inherit;text-decoration:none}
 .ic.sm{font-size:1.3rem;line-height:1}.ic.sm img{width:1.6rem;height:1.6rem}
@@ -477,8 +477,20 @@ const OV = {  // Network and Servers: one fixed overview panel above the list (n
 let D = {}, DATA = {devices: []}, SERV = {servers: []}, tab = "home", edit = false, iv = 30, siv = 15, timer, stimer, st, bandsOn = false;
 const els = {}, lists = {};
 const tiles = () => ((D.tabs ||= {})[tab] ||= []);
-const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
-const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+const PREF = ["style", "theme", "accent", "accent_honeycrisp", "hover", "fun", "bands", "range"];  // saved with your account; localStorage is the copy read before the page paints
+let PREFS = null, pt;  // null for a guest, or with sign-in off: then these stay in this browser
+const stored = k => { try { return localStorage.getItem(k); } catch { return null; } };
+const lsGet = k => PREFS && PREF.includes(k) ? PREFS[k] ?? null : stored(k);
+const saveFailed = e => { if (ME) note("#stamp", "Couldn't save your changes: " + e.message, 8000); };
+const savePrefs = () => { clearTimeout(pt); pt = setTimeout(() => api("PUT", "/api/me/view", {prefs: PREFS}).catch(saveFailed), 300); };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} if (PREFS && PREF.includes(k)) { PREFS[k] = v; savePrefs(); } };
+function myPrefs(saved, adopt) {  // takes on the account's look; an account from before this keeps what the browser had
+  PREFS = null;
+  if (!saved) return;
+  if (adopt) { PREFS = Object.fromEntries(PREF.map(k => [k, stored(k)]).filter(([, v]) => v != null)); return savePrefs(); }
+  PREFS = {...saved};
+  PREF.forEach(k => { try { k in saved ? localStorage.setItem(k, saved[k]) : localStorage.removeItem(k); } catch {} });
+}
 let SITEF = lsGet("beacon_site") || "";  // the Network tab's site filter: "" = all sites, "__none__" = devices no site answers for
 // list sorting: [column, direction] per list, remembered per user in a cookie
 const SORT0 = () => ({devices: [0, 1], servers: [0, 1], apps: [0, 1]});
@@ -510,7 +522,9 @@ async function api(method, url, body) {
   return j;
 }
 const clean = () => ({v: D.v, apps: D.apps, tabs: Object.fromEntries(Object.entries(D.tabs).map(([k, v]) => [k, v.filter(t => !t.new)]))});
-const save = () => { clearTimeout(st); st = setTimeout(() => api("PUT", "/api/dash", clean()).catch(e => { if (ME && can(2)) note("#stamp", "Couldn't save your changes: " + e.message, 8000); }), 300); };
+const save = () => { clearTimeout(st); st = setTimeout(() => api("PUT", "/api/me/view", {tabs: clean().tabs}).catch(saveFailed), 300); };  // your own layout
+let at;
+const saveApps = () => { clearTimeout(at); at = setTimeout(() => api("PUT", "/api/dash", {v: D.v, apps: D.apps}).catch(saveFailed), 300); };  // the app list everyone shares
 
 // ---- grid: 12 columns, tiles fall upward until they rest on another tile ----
 const hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -783,7 +797,7 @@ function appForm(id, mount) {
       else if (was) api("DELETE", `/api/appicon/${aid}`).catch(() => {});  // the picture was removed
     } catch (x) { ih.textContent = x.message; return; }
     D.apps[aid] = {name: v.name.trim() || "App", url: v.url.trim(), icon: ic};
-    close(); save(); fillAdd(); renderList("apps");
+    close(); saveApps(); fillAdd(); renderList("apps");
   };
   const fi = f.querySelector(".fi");
   f.querySelector(".upl").onclick = () => fi.click();
@@ -822,7 +836,7 @@ function appForm(id, mount) {
 }
 function removeApp(id) {
   for (const k in D.tabs) D.tabs[k].filter(x => x.type === "app" && x.ref === id).forEach(x => kill(k, x));
-  delete D.apps[id]; save(); fillAdd(); renderList("apps");
+  delete D.apps[id]; saveApps(); save(); fillAdd(); renderList("apps");
 }
 function togglePin(id) {  // show this app as a tile on Home
   const t = D.tabs.home.find(x => x.type === "app" && x.ref === id);
@@ -832,9 +846,9 @@ function togglePin(id) {  // show this app as a tile on Home
 function mkAppRow(id) {
   const li = document.createElement("div"), q = s => li.querySelector(s);
   li.className = "li";
-  li.innerHTML = `<div class="lr ar"><a class="nm" target="_blank" rel="noopener"><span class="ic sm"></span><b></b></a><span class="c1"></span><button class="ed2 edt">Edit</button></div><div class="ld" hidden><div class="fm"></div><p class="acts edt"><button class="pin"></button><button class="rmv">Remove</button></p></div>`;
+  li.innerHTML = `<div class="lr ar"><a class="nm" target="_blank" rel="noopener"><span class="ic sm"></span><b></b></a><span class="c1"></span><button class="ed2 acct"></button></div><div class="ld" hidden><div class="fm"></div><p class="acts acct"><button class="pin"></button><button class="rmv edt">Remove</button></p></div>`;
   q(".lr").onclick = e => { if (!e.target.closest("a,button") && isUrl(D.apps[id]?.url)) window.open(D.apps[id].url, "_blank", "noopener"); };
-  q(".ed2").onclick = () => { const ld = q(".ld"); ld.hidden = !ld.hidden; if (ld.hidden) q(".fm").innerHTML = ""; else appForm(id, q(".fm")); };
+  q(".ed2").onclick = () => { const ld = q(".ld"); ld.hidden = !ld.hidden; if (ld.hidden) q(".fm").innerHTML = ""; else if (can(2)) appForm(id, q(".fm")); };
   q(".pin").onclick = () => togglePin(id);
   q(".rmv").onclick = () => { if (confirm(`Remove ${D.apps[id].name}?`)) removeApp(id); };
   return li;
@@ -855,6 +869,7 @@ function renderApps(el) {  // re-renders only when the apps change, so an open f
       q(".nm b").textContent = a.name; q(".c1").textContent = (a.url || "").replace(/^https?:\/\//i, "");
       if (isUrl(a.url)) q(".nm").href = a.url; else q(".nm").removeAttribute("href");
     }
+    q(".ed2").textContent = can(2) ? "Edit" : "Options";
     q(".pin").textContent = (D.tabs.home || []).some(t => t.type === "app" && t.ref === id) ? "Remove from Home" : "Add to Home";
     box.append(li);
   });
@@ -1058,7 +1073,7 @@ function setTab(k) {
   $("#grid").hidden = !!lk;
   if (lk) { lists[lk] ||= buildList(lk); $("#lpanel").replaceChildren(lists[lk]); } else $("#lpanel").replaceChildren();
   if (lk && edit) $("#edit").click();  // nothing to arrange on the list pages, so leave edit mode
-  $("#edit").hidden = !can(2) || !!lk;
+  $("#edit").hidden = !canArrange() || !!lk;
   renderGrid(); fillAdd();
 }
 const accentFor = sty => sty === "pastel" ? ["accent", "lilac"] : ["accent_honeycrisp", "blue"];  // [where it is saved, the default]
@@ -1115,10 +1130,11 @@ function applyBrand() {
   $("#fav").href = BR.favicon || FAV;
   $("#tag").textContent = BR.tagline || "Sign in to continue";
 }
+const canArrange = () => !!ME && ME.role !== "guest";  // every account has its own layout
 const can = lvl => ({admin: 3, user: 2, viewer: 1, guest: 1}[ME?.role] ?? 0) >= lvl;
 
 function stop() {
-  clearTimeout(timer); clearTimeout(stimer);
+  [timer, stimer, st, at, pt].forEach(clearTimeout); PREFS = null;
   for (const k in els) { wipe(els[k]); delete els[k]; }
   for (const k in lists) { wipe(lists[k]); delete lists[k]; }
   $("#grid").innerHTML = ""; $("#ov").innerHTML = ""; $("#lpanel").innerHTML = ""; D = {}; DATA = {devices: []}; SERV = {servers: []};
@@ -1136,8 +1152,8 @@ function enter(u) {
   ME = u; $("#splash").hidden = true;
   document.body.classList.remove("splashing", "booting");
   ["admin", "user", "viewer", "guest"].forEach(r => document.body.classList.toggle("r-" + r, u.role === r));
-  $("#edit").hidden = !can(2);
-  if (edit && !can(2)) $("#edit").click();
+  $("#edit").hidden = !canArrange();
+  if (edit && !canArrange()) $("#edit").click();
   $("#who").hidden = !AUTHON; paintMe();
   SORT = readSort(u.name); $("#um").hidden = true; lastAct = Date.now();
   start();
@@ -1162,15 +1178,15 @@ function sane() {  // a hand-edited or damaged layout is cleaned up rather than 
 async function start() {
   try { D = await api("GET", "/api/dash"); } catch { D = {}; }
   if (!ME) return;
-  const fresh = !D.tabs;
+  myPrefs(D.prefs, D.adopt);
   D.apps ||= {}; D.tabs ||= {};
   TABS.forEach(k => D.tabs[k] ||= DEF[k] ? DEF[k]() : []);
   sane();
   if (D.v !== "1.0") {  // 1.0: Network and Servers get a fixed overview panel instead of tiles; Apps is a plain list
-    D.tabs.network = []; D.tabs.servers = []; D.tabs.apps = []; D.v = "1.0"; save();
-  } else if (fresh) save();
+    D.tabs.network = []; D.tabs.servers = []; D.tabs.apps = []; D.v = "1.0";
+  }
   bandsOn = lsGet("bands") === "1"; $("#bands").checked = bandsOn;
-  const rg = lsGet("range"); if (rg && [...$("#range").options].some(o => o.value === rg)) $("#range").value = rg;
+  const rg = lsGet("range"); $("#range").value = [...$("#range").options].some(o => o.value === rg) ? rg : "60";
   RANGE = +$("#range").value;
   const sty = lsGet("style"); $("#style").value = ["pastel", "stark"].includes(sty) ? sty : "honeycrisp"; $("#theme").value = lsGet("theme") || "auto";
   applyTheme(false);

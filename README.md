@@ -10,7 +10,7 @@ A simple, good-looking monitoring dashboard for homelabs. Beacon reads your UniF
 - **Home and tiles:** drag, resize and add tiles for anything Beacon tracks, with a choice of hover effects.
 - **Looks:** Honeycrisp (glass), Pastel and Stark themes, your own name, logo and favicon.
 - **Backup:** automatic snapshots on the server and copies on a network share (SMB, FTP or FTPS), each with its own schedule and retention, to download or restore from a list (Settings > Backup).
-- **People:** several users (admin, user, viewer), an optional view-only guest profile, inactivity sign-out.
+- **People:** several users (admin, user, viewer), each account with its own Home layout and look, an optional view-only guest profile, inactivity sign-out.
 
 ## Quick start
 

@@ -906,7 +906,7 @@ def guard():
     if not me:
         exp = bool(g.get("expired"))
         return jsonify(error="You were signed out after a period of inactivity." if exp else "Please sign in.", expired=exp), 401
-    need = 1 if p in ("/api/logout", "/api/me/password", "/api/me/profile", "/api/me/avatar", "/api/activity") or (m == "GET" and p not in ADMIN_GET) else 2 if (m, p) in (("PUT", "/api/dash"), ("POST", "/api/icon/resolve")) or (m in ("POST", "DELETE") and p.startswith("/api/appicon/")) else 3
+    need = 1 if p in ("/api/logout", "/api/me/password", "/api/me/profile", "/api/me/avatar", "/api/activity", "/api/me/view") or (m == "GET" and p not in ADMIN_GET) else 2 if (m, p) in (("PUT", "/api/dash"), ("POST", "/api/icon/resolve")) or (m in ("POST", "DELETE") and p.startswith("/api/appicon/")) else 3
     if LEVEL[me["role"]] < need:
         return jsonify(error="You don't have permission to do that."), 403
     if session.get("u") and not (m == "GET" and p in PASSIVE) and time.time() - session.get("t", 0) > 15:
@@ -1691,7 +1691,7 @@ def sso_user(p, sub, role, email, display, pic=("keep", None)):  # find or creat
         while name.lower() in taken:
             n += 1
             name = f"{base} {n}"
-        u = {"name": name, "hash": "!" + secrets.token_hex(16), "role": role, "email": email, "sso": {"p": p["id"], "s": sub, "n": p["name"]}}  # the hash can never match a password; it also ties the session to this account
+        u = {"name": name, "hash": "!" + secrets.token_hex(16), "role": role, "email": email, "sso": {"p": p["id"], "s": sub, "n": p["name"]}, "view": {}}  # the hash can never match a password; it also ties the session to this account
         lst.append(u)
     else:
         u["role"], u["sso"]["n"] = role, p["name"]
@@ -2076,19 +2076,100 @@ def clean_dash(d):  # whatever is sent, only well-formed tiles and apps are kept
     return {"v": str(d.get("v", ""))[:8], "apps": apps, "tabs": tabs}
 
 
-@app.get("/api/dash")
-def get_dash():  # tab layouts and the app catalog
+# ---- each account's own view: its Home layout and look, kept in its users.json record so it goes when the account does ----
+ACCENTS = ("rose", "peach", "honey", "sage", "teal", "sky", "stone")
+VIEW_PREFS = {"style": ("honeycrisp", "pastel", "stark"), "theme": ("auto", "light", "dark"), "hover": ("none", "glow", "bounce"), "accent": ("lilac", *ACCENTS),
+              "accent_honeycrisp": ("blue", *ACCENTS), "fun": ("0", "1"), "bands": ("0", "1"), "range": ("15", "60", "360", "1440", "10080", "43200")}
+
+
+def clean_view(v):
+    v = v if isinstance(v, dict) else {}
+    out = {}
+    if isinstance(v.get("tabs"), dict):
+        out["tabs"] = clean_dash({"tabs": v["tabs"]})["tabs"]
+    if isinstance(v.get("prefs"), dict):
+        out["prefs"] = {k: x for k, x in v["prefs"].items() if k in VIEW_PREFS and x in VIEW_PREFS[k]}
+    if v.get("adopt") is True:  # an account from before views: takes on the look saved in its browser at the next sign-in
+        out["adopt"] = True
+    return out
+
+
+def stored_dash():  # the shared app list, and the default layout
     d = read_json(os.path.join(DATA, "dash.json"), {})
-    return jsonify(clean_dash(d) if isinstance(d, dict) and d else {})
+    return clean_dash(d) if isinstance(d, dict) and d else {}
+
+
+def my_record(lst):  # the signed-in account; None for a guest, or with sign-in off
+    me = who()
+    return None if AUTH_OFF or me["role"] == "guest" else next((x for x in lst if x["name"] == me["name"]), None)
+
+
+@locked
+def migrate_views():  # accounts from before views keep the layout everyone shared until now; new accounts have an empty view and start on the default
+    if AUTH_OFF:
+        return
+    lst, tabs, changed = users(), stored_dash().get("tabs"), False
+    for u in lst:
+        if "view" not in u:
+            u["view"] = {"adopt": True, **({"tabs": tabs} if tabs else {})}
+            changed = True
+    if changed:
+        save_users(lst)
+
+
+@app.get("/api/dash")
+def get_dash():  # the app list, plus the caller's layout and look (or the default layout)
+    d = stored_dash()
+    u = my_record(users())
+    if u is not None:
+        view = clean_view(u.get("view"))
+        d = {"v": d.get("v", ""), "apps": d.get("apps", {}), "tabs": d.get("tabs", {}), "prefs": view.get("prefs", {}), "adopt": view.get("adopt", False)}
+        if "tabs" in view:
+            d.update(v="1.0", tabs=view["tabs"])
+    for k, tiles in d.get("tabs", {}).items():  # an app someone else removed leaves no empty tile behind
+        d["tabs"][k] = [t for t in tiles if t["type"] != "app" or not t["ref"] or t["ref"] in d["apps"]]
+    return jsonify(d)
+
+
+def put_view(u, j):  # saves what was sent of a layout and a look (caller holds the lock and saves the accounts)
+    view = clean_view(u.get("view"))
+    new = clean_view({k: j[k] for k in ("tabs", "prefs") if k in j})
+    if "prefs" in new:
+        view.pop("adopt", None)
+    u["view"] = {**view, **new}
+
+
+@app.put("/api/me/view")
+@locked
+def put_my_view():  # any account, whatever its role, can arrange its own Home and pick its own look
+    j, lst = jbody(), users()
+    if AUTH_OFF:  # there are no accounts: the layout is the one everybody sees
+        if "tabs" in j:
+            write_json(os.path.join(DATA, "dash.json"), {**stored_dash(), "v": "1.0", "tabs": clean_view(j).get("tabs", {})})
+        return jsonify(ok=True)
+    u = my_record(lst)
+    if u is None:
+        return bad("Guests can't save a view.", 403)
+    put_view(u, j)
+    save_users(lst)
+    return jsonify(ok=True)
 
 
 @app.put("/api/dash")
 @locked
-def put_dash():
-    d = request.get_json(silent=True)
-    if not isinstance(d, dict):
+def put_dash():  # editors: the shared app list. A layout sent along goes to the editor's own view, never over the default
+    j = request.get_json(silent=True)
+    if not isinstance(j, dict):
         return bad("Expected an object.")
-    d = clean_dash(d)
+    old, d, lst = stored_dash(), clean_dash(j), users()
+    u = my_record(lst)
+    if "apps" not in j:
+        d["apps"] = old.get("apps", {})
+    if u is not None and "tabs" in j:
+        put_view(u, {"tabs": j["tabs"]})
+        save_users(lst)
+    if u is not None or "tabs" not in j:
+        d["tabs"] = old.get("tabs", {})
     write_json(os.path.join(DATA, "dash.json"), d)
     appicon_sweep(d["apps"])
     for a in d["apps"].values():  # look icons up in the background so they're ready
@@ -2147,7 +2228,7 @@ def setup():  # first run only: create the admin, then sign them in. Closed for 
         return bad("Enter a valid email address.")
     if len(pw) < 8:
         return bad("Use at least 8 characters.")
-    u = {"name": name, "hash": generate_password_hash(pw), "role": "admin", "email": email}
+    u = {"name": name, "hash": generate_password_hash(pw), "role": "admin", "email": email, "view": {}}
     save_users([u])
     session.clear()
     session["u"], session["h"], session.permanent = u["name"], u["hash"][-12:], True
@@ -2200,7 +2281,7 @@ def add_user():
         return bad("Use at least 8 characters.")
     if any(u["name"].lower() == name.lower() for u in lst):
         return bad("That name is already in use.")
-    save_users(lst + [{"name": name, "hash": generate_password_hash(pw), "role": role}])
+    save_users(lst + [{"name": name, "hash": generate_password_hash(pw), "role": role, "view": {}}])
     return jsonify(ok=True)
 
 
@@ -2598,6 +2679,8 @@ def bk_users(v):
         a = u.get("avatar")
         if "avatar" in u and not (isinstance(a, dict) and a.get("t") in IMG_MIME and isinstance(a.get("v"), int)):
             del u["avatar"]
+        if "view" in u:
+            u["view"] = clean_view(u["view"])
         out.append(u)
     if not any(u["role"] == "admin" for u in out):
         raise BackupError("The backup has no administrator account, so nobody could manage Beacon after restoring it.")
@@ -2772,6 +2855,7 @@ def apply_backup(parts):  # replaces what the backup holds; what it doesn't hold
                 put_file(KNOWN_HOSTS, parts["known_hosts"].encode())
         if users is not None:
             save_users(users)
+            migrate_views()  # accounts from an older backup
         if "dash.json" in parts:
             appicon_sweep(parts["dash.json"]["apps"])
             for a in parts["dash.json"]["apps"].values():
@@ -3639,6 +3723,7 @@ for _f in ("heimdall.json", "heimdall.json.bak"):  # left over from versions tha
 migrate()
 threading.Thread(target=loop, daemon=True).start()
 threading.Thread(target=icon_worker, daemon=True).start()
+migrate_views()
 for _a in (read_json(os.path.join(DATA, "dash.json"), {}).get("apps", {}) if isinstance(read_json(os.path.join(DATA, "dash.json"), {}), dict) else {}).values():
     if isinstance(_a, dict) and not _a.get("icon"):
         queue_icon(_a.get("name", ""))
