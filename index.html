@@ -4,7 +4,7 @@
 <meta name="color-scheme" content="light dark">
 <title>Beacon</title>
 <link rel="icon" id="fav" href="data:,">
-<script>try{var d=document.documentElement,s=localStorage.getItem("style"),t=localStorage.getItem("theme");if(s)d.dataset.style=s;if(t&&t!=="auto")d.dataset.theme=t;var hv=localStorage.getItem("hover");if(hv)d.dataset.hover=hv;if(localStorage.getItem("fun")==="0")d.dataset.fun="off";var ac=localStorage.getItem("accent");if(ac&&ac!=="lilac")d.dataset.accent=ac}catch(e){}</script>
+<script>try{var d=document.documentElement,s=localStorage.getItem("style"),t=localStorage.getItem("theme");if(s)d.dataset.style=s;if(t&&t!=="auto")d.dataset.theme=t;var hv=localStorage.getItem("hover");if(hv)d.dataset.hover=hv;if(localStorage.getItem("fun")==="0")d.dataset.fun="off";var pa=s==="pastel",ac=s!=="stark"&&localStorage.getItem(pa?"accent":"accent_honeycrisp");if(ac&&ac!==(pa?"lilac":"blue"))d.dataset.accent=ac}catch(e){}</script>
 <style>
 :root{color-scheme:light;--r:20px;--font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;--ink:#1d1d1f;--paper:#f5f5f7;--rule:rgba(0,0,0,.09);--grid:rgba(0,0,0,.06);--field:#fff;--blue:#0071e3;--on-blue:#fff;--amber:#ff9f0a;--red:#d70015;--ok:#248a3d;--mute:#6e6e73;--sh:inset 0 1px 0 var(--hi),inset 0 0 0 1px var(--hi2),0 1px 1px rgba(0,0,0,.05),0 14px 34px rgba(0,0,0,.10);--glass:rgba(255,255,255,.58);--glass2:rgba(255,255,255,.4);--hi:rgba(255,255,255,.85);--hi2:rgba(255,255,255,.45);--w1:#cfe6ff;--w2:#ffdcea;--w3:#d8f3e3;--pill:#fff}
 :root[data-theme="dark"]{color-scheme:dark;--ink:#f5f5f7;--paper:#000;--rule:rgba(255,255,255,.12);--grid:rgba(255,255,255,.08);--field:#1c1c1e;--blue:#0a84ff;--amber:#ff9f0a;--red:#ff453a;--ok:#30d158;--mute:#98989d;--sh:inset 0 1px 0 var(--hi),inset 0 0 0 1px var(--hi2),0 1px 1px rgba(0,0,0,.3),0 14px 34px rgba(0,0,0,.45);--glass:rgba(48,48,56,.5);--glass2:rgba(255,255,255,.05);--hi:rgba(255,255,255,.16);--hi2:rgba(255,255,255,.07);--w1:#1c3a78;--w2:#4b2263;--w3:#0d4a44;--pill:rgba(255,255,255,.2)}
@@ -163,7 +163,13 @@ body:not(.r-admin) .adm{display:none}body:not(.r-admin):not(.r-user) .edt{displa
 [data-style=pastel][data-accent] body::before{background:radial-gradient(circle 15rem at 20% 30%,var(--blob),transparent),radial-gradient(circle 18rem at 80% 20%,var(--blob),transparent),radial-gradient(circle 16rem at 70% 80%,var(--blob),transparent)}
 [data-style=pastel][data-accent] .tile:nth-child(n){--tint:var(--t);--edge:hsl(var(--h) var(--s) 72% / .55)}
 #accRow{display:flex;justify-content:space-between;align-items:center;gap:1rem}#accRow[hidden]{display:none}.sw{display:flex;flex-wrap:wrap;gap:.45rem;justify-content:flex-end}#accRow .sw button{width:1.55rem;height:1.55rem;padding:0;border-radius:50%;background:hsl(var(--h) var(--s) var(--l));border:2px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.18)}#accRow .sw button[aria-checked=true]{box-shadow:0 0 0 2px var(--paper,#fff),0 0 0 4px var(--ink)}
-#accRow [data-a=lilac]{--h:258;--s:100%;--l:71%}
+/* Honeycrisp's accent: Blue (no attribute) is the original. The same hues as Pastel, lighter in dark mode so they read on black */
+:root:not([data-style=pastel]):not([data-style=stark])[data-accent]{--blue:hsl(var(--h) var(--s) var(--l));--on-blue:#fff}
+:root:not([data-style=pastel]):not([data-style=stark])[data-theme=dark][data-accent]{--blue:hsl(var(--h) var(--s) 64%);--on-blue:#111}
+@media(prefers-color-scheme:dark){:root:not([data-style=pastel]):not([data-style=stark]):not([data-theme=light])[data-accent]{--blue:hsl(var(--h) var(--s) 64%);--on-blue:#111}}
+:root:not([data-style=pastel]):not([data-style=stark]):is([data-accent=rose],[data-accent=peach],[data-accent=honey]){--amber:#0a84ff}
+#accRow [data-a=blue]{--h:209;--s:100%;--l:45%}#accRow button[hidden]{display:none}
+:root[data-accent=lilac],#accRow [data-a=lilac]{--h:258;--s:100%;--l:71%}
 :root[data-accent=rose],#accRow [data-a=rose]{--h:345;--s:32%;--l:52%}
 :root[data-accent=peach],#accRow [data-a=peach]{--h:18;--s:42%;--l:47%}
 :root[data-accent=honey],#accRow [data-a=honey]{--h:40;--s:45%;--l:38%}
@@ -261,7 +267,7 @@ textarea{font:inherit;padding:.5rem .65rem;border:1px solid var(--rule);border-r
 <label>Style <select id="style"><option value="honeycrisp">Honeycrisp</option><option value="pastel">Pastel</option><option value="stark">Stark</option></select></label>
 <label>Mode <select id="theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
 <label>Hover effect <select id="hover"><option value="none">None</option><option value="glow">Glow</option><option value="bounce">Bounce</option></select></label>
-<div id="accRow" hidden><span>Accent</span><span class="sw" role="radiogroup" aria-label="Accent colour"><button type="button" role="radio" data-a="lilac" aria-label="Lilac" title="Lilac"></button><button type="button" role="radio" data-a="rose" aria-label="Rose" title="Rose"></button><button type="button" role="radio" data-a="peach" aria-label="Peach" title="Peach"></button><button type="button" role="radio" data-a="honey" aria-label="Honey" title="Honey"></button><button type="button" role="radio" data-a="sage" aria-label="Sage" title="Sage"></button><button type="button" role="radio" data-a="teal" aria-label="Teal" title="Teal"></button><button type="button" role="radio" data-a="sky" aria-label="Sky" title="Sky"></button><button type="button" role="radio" data-a="stone" aria-label="Stone" title="Stone"></button></span></div>
+<div id="accRow" hidden><span>Accent</span><span class="sw" role="radiogroup" aria-label="Accent colour"><button type="button" role="radio" data-a="blue" aria-label="Blue" title="Blue" hidden></button><button type="button" role="radio" data-a="lilac" aria-label="Lilac" title="Lilac"></button><button type="button" role="radio" data-a="rose" aria-label="Rose" title="Rose"></button><button type="button" role="radio" data-a="peach" aria-label="Peach" title="Peach"></button><button type="button" role="radio" data-a="honey" aria-label="Honey" title="Honey"></button><button type="button" role="radio" data-a="sage" aria-label="Sage" title="Sage"></button><button type="button" role="radio" data-a="teal" aria-label="Teal" title="Teal"></button><button type="button" role="radio" data-a="sky" aria-label="Sky" title="Sky"></button><button type="button" role="radio" data-a="stone" aria-label="Stone" title="Stone"></button></span></div>
 <label id="funRow" class="chk" hidden><input type="checkbox" id="fun"> Extra fun (emoji, sparkles and little animations)</label>
 <label>Show last <select id="range"><option value="15">15 minutes</option><option value="60" selected>1 hour</option><option value="360">6 hours</option><option value="1440">24 hours</option><option value="10080">7 days</option><option value="43200">30 days</option></select></label>
 <label class="chk"><input type="checkbox" id="bands"> Split wireless clients by band (2.4 / 5 / 6 GHz)</label>
@@ -1055,6 +1061,7 @@ function setTab(k) {
   $("#edit").hidden = !can(2) || !!lk;
   renderGrid(); fillAdd();
 }
+const accentFor = sty => sty === "pastel" ? ["accent", "lilac"] : ["accent_honeycrisp", "blue"];  // [where it is saved, the default]
 function applyTheme(rebuild) {
   const r = document.documentElement;
   r.dataset.style = $("#style").value;
@@ -1063,8 +1070,9 @@ function applyTheme(rebuild) {
   const sty = $("#style").value, hv = lsGet("hover") || {honeycrisp: "glow", pastel: "bounce", stark: "glow"}[sty];  // until you pick one, each style has its own default
   r.dataset.hover = hv; $("#hover").value = hv;
   r.dataset.fun = lsGet("fun") === "0" ? "off" : "on"; $("#fun").checked = lsGet("fun") !== "0"; $("#funRow").hidden = sty !== "pastel";
-  const ac = lsGet("accent") || "lilac"; if (ac === "lilac") r.removeAttribute("data-accent"); else r.dataset.accent = ac;  // Pastel's accent colour; Lilac is the original look
-  $("#accRow").hidden = sty !== "pastel"; document.querySelectorAll("#accRow button").forEach(b => b.setAttribute("aria-checked", String(b.dataset.a === ac)));
+  const [akey, adef] = accentFor(sty), ac = lsGet(akey) || adef;  // each style keeps its own accent; its default is the original look
+  if (sty === "stark" || ac === adef) r.removeAttribute("data-accent"); else r.dataset.accent = ac;
+  $("#accRow").hidden = sty === "stark"; $("#accRow [data-a=blue]").hidden = sty !== "honeycrisp"; $("#accRow [data-a=lilac]").hidden = sty !== "pastel"; document.querySelectorAll("#accRow button").forEach(b => b.setAttribute("aria-checked", String(b.dataset.a === ac)));
   requestAnimationFrame(movePill);
   Chart.defaults.color = g("--mute"); Chart.defaults.borderColor = g("--grid"); Chart.defaults.font.family = g("--font");
   if (rebuild) {  // charts take their colors at creation, so rebuild the tiles
@@ -1089,7 +1097,7 @@ $("#bands").onchange = e => { bandsOn = e.target.checked; lsSet("bands", bandsOn
 $("#style").onchange = () => { lsSet("style", $("#style").value); applyTheme(true); };
 $("#theme").onchange = () => { lsSet("theme", $("#theme").value); applyTheme(true); };
 $("#hover").onchange = () => { lsSet("hover", $("#hover").value); applyTheme(false); };
-$("#accRow").onclick = e => { const b = e.target.closest("button[data-a]"); if (b) { lsSet("accent", b.dataset.a); applyTheme(true); } };  // charts take their colours when built, so rebuild them
+$("#accRow").onclick = e => { const b = e.target.closest("button[data-a]"); if (b) { lsSet(accentFor($("#style").value)[0], b.dataset.a); applyTheme(true); } };  // charts take their colours when built, so rebuild them
 $("#fun").onchange = () => { lsSet("fun", $("#fun").checked ? "1" : "0"); applyTheme(false); };
 new ResizeObserver(() => movePill()).observe($("#tabs")); document.fonts?.ready.then(movePill);
 matchMedia("(prefers-color-scheme: dark)").onchange = () => { if ($("#theme").value === "auto") applyTheme(true); };

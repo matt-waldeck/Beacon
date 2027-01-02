@@ -24,7 +24,8 @@ The Network and Servers lists have a Filter button (in the list header, `.flt`) 
 ## Custom app icons
 In the Apps add/edit form, "Upload picture…" picks a PNG/JPEG/WebP/GIF/ICO/SVG up to 200 KB (checked again server-side by content, scripts in SVGs refused). It is uploaded when the form is saved (`POST /api/appicon/<id>`, raw body, user+; answers the address `/api/appicon/<id>?v=<ms>` which becomes the app's `icon`). Files live in `/data/appicons/<id>.<ext>`, apart from `/data/icons` so Clear icon cache and changing the icon source never touch them. `GET /api/appicon/<id>` (any signed-in role) serves it in a sandbox; `DELETE` removes it; saving the layout (`PUT /api/dash`) sweeps pictures no app uses any more, leaving files under ten minutes old alone. Tests: `tests/appicon_test.py`, plus the UI smoke test.
 
-## Pastel accent colour
+## Accent colour
+Honeycrisp has the same swatches, with Blue (no attribute, the original) in place of Lilac; saved in `localStorage` `accent_honeycrisp`, while Pastel keeps `accent`. Stark has none. The Pastel details:
 Settings > Appearance shows an Accent row (swatches, `#accRow`) when the style is Pastel: Lilac (the original rainbow look, no attribute) plus Rose, Peach, Honey, Sage, Teal, Sky, Stone. The choice is `localStorage` `accent`, set as `data-accent` on `<html>` (also by the pre-paint script in `<head>`). Each accent is only `--h/--s/--l` in one CSS rule list (the lightness is picked so white text on it keeps about 4.5:1 contrast); the block `:root[data-style=pastel][data-accent]` derives the buttons, text colours, borders, backdrop washes and tile tints from those three. The Pastel rules use `var(--x, original)` fallbacks, so Lilac is unchanged. To add an accent: add a swatch button in `#accRow` and one `:root[data-accent=name],#accRow [data-a=name]{--h;--s;--l}` line. Picking one rebuilds the charts (they read `--blue` when created).
 
 ## How a device was added, and Backup
